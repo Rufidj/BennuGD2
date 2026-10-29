@@ -348,6 +348,19 @@ void gr_draw_frame() {
 #endif
 #ifdef USE_SDL2_GPU
     if ( gfx_dev_cfg( "finish", 0 ) ) glFinish();   /* test: present only after the GPU completed the frame */
+    {   /* BGD_SHOT=N: guarda /tmp/shot_<k>.bmp cada N fotogramas (hasta 12) con lo que se ha dibujado (diagnostico sin captura de pantalla) */
+        static int shot_every = -1, shot_frame = 0, shot_n = 0;
+        if ( shot_every < 0 ) { const char * e = getenv( "BGD_SHOT" ); shot_every = e ? atoi( e ) : 0; }
+        if ( shot_every > 0 && ++shot_frame % shot_every == 0 && shot_n < 12 ) {
+            SDL_Surface * sh = GPU_CopySurfaceFromTarget( gRenderer );
+            if ( sh ) {
+                char fn[64];
+                snprintf( fn, sizeof( fn ), "/tmp/shot_%d.bmp", shot_n++ );
+                SDL_SaveBMP( sh, fn );
+                SDL_FreeSurface( sh );
+            }
+        }
+    }
     GPU_Flip( gRenderer );
 #endif
     GPROF("flip");
