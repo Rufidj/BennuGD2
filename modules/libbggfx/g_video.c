@@ -46,7 +46,7 @@
 #ifdef USE_SDL2_GPU
 #ifdef __APPLE__
 #include <OpenGL/gl.h>
-#elif __ANDROID__
+#elif defined(__ANDROID__) || defined(__WEBOS__)
 #include <GLES2/gl2.h>
 #else
 #include <GL/gl.h>

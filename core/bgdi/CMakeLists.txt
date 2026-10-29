@@ -46,6 +46,10 @@ if (LIBRARY_BUILD_TYPE STREQUAL "STATIC")
         set(OTHER_LIBS -lfreetype -lharfbuzz -lpng -lbz2 -lz -ljpeg -lwebp -lmpg123 -lmodplug -lopusfile -lopus -lvorbisfile -lvorbis -logg)
     endif()
 
+    if(WEBOS)
+        set(OTHER_LIBS -lGLESv2 -lEGL -ldl)
+    endif()
+
     if(PS3_PPU)
         set(OTHER_LIBS
             -L$ENV{PS3DEV}/portlibs/ppu/lib

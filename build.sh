@@ -2,7 +2,7 @@
 
 show_help() {
     echo "usage:"
-    echo "    $0 [windows|windows32|linux|linux32|switch|macosx|ps3|ps5] [debug] [clean] [packages] [use_sdl2|use_sdl2_gpu] [verbose] [static] [one-job]"
+    echo "    $0 [windows|windows32|linux|linux32|switch|webos|macosx|ps3|ps5] [debug] [clean] [packages] [use_sdl2|use_sdl2_gpu] [verbose] [static] [one-job]"
     echo "    ps5: set PS5_TITLE_ID, PS5_TITLE_NAME, PS5_SCE_SYS (+ PS5_DCB, PS5_ASSETS, PS5_OUT) to also build the eboot and the title folder"
     exit 1
 }
@@ -223,6 +223,25 @@ build_target() {
                         -DFFMPEG_LIBRARIES=$FF_LIBS/libavformat.a;$FF_LIBS/libavcodec.a;$FF_LIBS/libswscale.a;$FF_LIBS/libswresample.a;$FF_LIBS/libavutil.a;$SW_LIBS/libdav1d.a;$SW_LIBS/libbz2.a;$SW_LIBS/libz.a;$SW_LIBS/libmbedtls.a;$SW_LIBS/libmbedx509.a;$SW_LIBS/libmbedcrypto.a"
                 fi
                 INCLUDE_DIRECTORIES="$FF_INC;$DEVKITPRO/portlibs/switch/include/freetype2;$DEVKITPRO/portlibs/switch/include/SDL2;$DEVKITPRO/portlibs/switch/include;$DEVKITPRO/libnx/include;$DEVKITPRO/devkitA64/include"
+                export INCLUDE_DIRECTORIES
+                ;;
+
+            webos)
+                # LG webOS TV (ARM 32 bit, no root): openlgtv/buildroot-nc4 SDK, point WEBOS_SDK at the extracted (relocated) folder
+                TARGET=arm-webos-linux-gnueabi
+                COMPILER=""
+                SDL2GPUDIR="../../vendor/sdl-gpu/build/$ENV{TARGET}"
+                STATIC_ENABLED=1 # modules linked into bgdi, SDL2 etc. stay dynamic (the TV ships them)
+                EXTRA_CFLAGS+=" -D__WEBOS__"
+                EXCLUDE_FAKEDL_MODULES="libmod_3d libmod_video"   # libmod_video needs an FFmpeg for webOS (own build, not yet)
+                WEBOS_SDK="${WEBOS_SDK:?set WEBOS_SDK to the arm-webos-linux-gnueabi_sdk-buildroot folder}"
+                WEBOS_SR="$WEBOS_SDK/arm-webos-linux-gnueabi/sysroot/usr"
+                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=$WEBOS_SDK/share/buildroot/toolchainfile.cmake -DBUILD_TARGET=interpreter -DWEBOS=ON -DSKIP_MODULES=libmod_3d;libmod_video \
+                    -DSDL2_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDL2_LIBRARY=$WEBOS_SR/lib/libSDL2.so \
+                    -DSDL2_IMAGE_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDL2_IMAGE_LIBRARY=$WEBOS_SR/lib/libSDL2_image.so \
+                    -DSDLMIXER_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDLMIXER_LIBRARY=$WEBOS_SR/lib/libSDL2_mixer.so \
+                    -DSDL_GPU_INCLUDE_DIR=${PWD}/vendor/sdl-gpu/include -DSDL_GPU_LIBRARY=${PWD}/vendor/sdl-gpu/build/arm-webos-linux-gnueabi/SDL_gpu/lib/libSDL2_gpu.a"
+                INCLUDE_DIRECTORIES="$WEBOS_SR/include/SDL2;$WEBOS_SR/include/freetype2;$WEBOS_SR/include"
                 export INCLUDE_DIRECTORIES
                 ;;
 
