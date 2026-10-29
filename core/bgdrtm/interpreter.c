@@ -42,6 +42,24 @@
 #include "offsets.h"
 #include "xstrings.h"
 
+/* Las variables del programa no estan alineadas a su tamano (el compilador las empaqueta). Solo en LG webOS (ARM de 32 bits,
+   "Bus error" al leer/escribir un double/int64 en una direccion impar) se usan tipos de alineacion 1; en el resto, los normales */
+#ifdef __WEBOS__
+#define BGD_UA __attribute__((aligned(1)))
+#else
+#define BGD_UA
+#endif
+typedef int64_t  BGD_UA ua_int64_t;
+typedef uint64_t BGD_UA ua_uint64_t;
+typedef int32_t  BGD_UA ua_int32_t;
+typedef uint32_t BGD_UA ua_uint32_t;
+typedef int16_t  BGD_UA ua_int16_t;
+typedef uint16_t BGD_UA ua_uint16_t;
+typedef int8_t   BGD_UA ua_int8_t;
+typedef uint8_t  BGD_UA ua_uint8_t;
+typedef float    BGD_UA ua_float;
+typedef double   BGD_UA ua_double;
+
 /* ---------------------------------------------------------------------- */
 /* Interpreter's main module                                              */
 /* ---------------------------------------------------------------------- */
@@ -674,7 +692,7 @@ case case_value: \
 #define OP_PTR(case_value, ctype) \
 case case_value: \
 { \
-    r->stack_ptr[-1] = *( ctype * )( intptr_t )r->stack_ptr[-1]; \
+    r->stack_ptr[-1] = *( ua_##ctype * )( intptr_t )r->stack_ptr[-1]; \
     ++pc; \
     break; \
 }
@@ -1235,7 +1253,7 @@ case case_value: \
 #define OP_LETNP(case_value, ctype) \
 case case_value: \
 { \
-    ( *( ctype* )( intptr_t )( r->stack_ptr[-2] ) ) = *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
+    ( *( ua_##ctype * )( intptr_t )( r->stack_ptr[-2] ) ) = *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
     r->stack_ptr -= 2; \
     ++pc; \
     break; \
@@ -1265,7 +1283,7 @@ case case_value: \
 #define OP_LET(case_value, ctype) \
 case case_value: \
 { \
-    ( *( ctype* )( intptr_t )( r->stack_ptr[-2] ) ) = *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
+    ( *( ua_##ctype * )( intptr_t )( r->stack_ptr[-2] ) ) = *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
     --r->stack_ptr; \
     ++pc; \
     break; \
@@ -1296,7 +1314,7 @@ case case_value: \
 #define OP_VAR(case_value, ctype, oper) \
 case case_value: \
 { \
-    *( ctype * )( intptr_t )( r->stack_ptr[-2] ) oper##= *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
+    *( ua_##ctype * )( intptr_t )( r->stack_ptr[-2] ) oper##= *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
     --r->stack_ptr; \
     ++pc; \
     break; \
@@ -1400,7 +1418,7 @@ case case_value: \
 { \
     ctype divider = r->stack_ptr[-1]; \
     FATAL_ERROR_DIV_BY_ZERO_CHECK( !divider ) \
-    *( ctype * )( intptr_t )( r->stack_ptr[-2] ) oper##= divider; \
+    *( ua_##ctype * )( intptr_t )( r->stack_ptr[-2] ) oper##= divider; \
     --r->stack_ptr; \
     ++pc; \
     break; \
@@ -1412,7 +1430,7 @@ case case_value: \
 #define op_VARDIVF(case_value, ctype) \
 case case_value: \
 { \
-    *( ctype * )( intptr_t )( r->stack_ptr[-2] ) /= *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
+    *( ua_##ctype * )( intptr_t )( r->stack_ptr[-2] ) /= *_STACK_FPTR( ctype, &r->stack_ptr[-1] ); \
     --r->stack_ptr; \
     ++pc; \
     break; \
@@ -1421,7 +1439,7 @@ case case_value: \
 #define op_VARMODF(case_value, ctype) \
 case case_value: \
 { \
-    *( ctype * )( intptr_t )( r->stack_ptr[-2] ) = fmod( *( ctype * )( intptr_t )( r->stack_ptr[-2] ), *_STACK_FPTR( ctype, &r->stack_ptr[-1] ) ); \
+    *( ua_##ctype * )( intptr_t )( r->stack_ptr[-2] ) = fmod( *( ua_##ctype * )( intptr_t )( r->stack_ptr[-2] ), *_STACK_FPTR( ctype, &r->stack_ptr[-1] ) ); \
     --r->stack_ptr; \
     ++pc; \
     break; \
@@ -1471,7 +1489,7 @@ case case_value: \
 #define OP_DECINC(case_value, ctype, oper) \
 case case_value: \
 { \
-    ( *( ctype * )( intptr_t )( r->stack_ptr[-1] ) ) oper##= pc[1]; \
+    ( *( ua_##ctype * )( intptr_t )( r->stack_ptr[-1] ) ) oper##= pc[1]; \
     pc += 2; \
     break; \
 }
@@ -1501,7 +1519,7 @@ case case_value: \
 #define OP_POSTDECINC(case_value, ctype, oper) \
 case case_value: \
 { \
-    ctype* var_ptr = ( ctype * )( intptr_t ) r->stack_ptr[-1]; \
+    ua_##ctype * var_ptr = ( ua_##ctype * )( intptr_t ) r->stack_ptr[-1]; \
     ctype current_value = *var_ptr; \
     *var_ptr = current_value oper pc[1]; \
     r->stack_ptr[-1] = 0; \

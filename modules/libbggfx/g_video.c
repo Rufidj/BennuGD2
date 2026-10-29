@@ -350,6 +350,7 @@ int gr_set_mode( int width, int height, int flags ) {
         if ( !waitvsync ) GPU_flags |= GPU_INIT_DISABLE_VSYNC;
         GPU_SetPreInitFlags( GPU_flags );
 */
+        if ( getenv( "BGD_GPULOG" ) ) GPU_SetDebugLevel( GPU_DEBUG_LEVEL_MAX );   /* errores de sdl-gpu (framebuffers, shaders...) por stderr */
         GVID_DBG("before GPU_Init");
         gRenderer = GPU_Init( renderer_width, renderer_height, sdl_flags | SDL_WINDOW_OPENGL );
         GVID_DBG("after GPU_Init");

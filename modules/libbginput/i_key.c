@@ -84,6 +84,14 @@ static int64_t equivs[] = {
     SDL_SCANCODE_ESCAPE,        1,
     /* el boton de atras del sistema es la tecla ESC (es lo que espera el juego) */
     SDL_SCANCODE_AC_BACK,        1,
+#ifdef __WEBOS__
+    /* botones de colores del mando de LG webOS (SDL los da como scancodes 486-489, sin nombre): rojo/verde/amarillo/azul
+       hacen de A/B/X/Y (teclas A/D/S/W, lo que usan por defecto las jkeys de los juegos) */
+    486,                        30,
+    487,                        32,
+    488,                        31,
+    489,                        17,
+#endif
     SDL_SCANCODE_1,             2,
     SDL_SCANCODE_KP_1,          2,
     SDL_SCANCODE_2,             3,
@@ -446,6 +454,7 @@ void process_key_events() {
             case SDL_KEYDOWN:
                 // keydown
                 if ( !e.key.repeat ) {
+                    if ( getenv( "BGD_KEYLOG" ) ) fprintf( stderr, "KEYLOG scancode=%d sym=%d\n", e.key.keysym.scancode, e.key.keysym.sym );
                     set_evt( e.key.keysym.scancode, key_serial | IKEY_MASK_KEY_DOWN );
 //                    key_evt[ sdl_equiv[ e.key.keysym.scancode ] ] = key_serial | IKEY_MASK_KEY_DOWN;
                 }

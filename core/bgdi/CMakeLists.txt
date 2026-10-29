@@ -48,6 +48,7 @@ if (LIBRARY_BUILD_TYPE STREQUAL "STATIC")
 
     if(WEBOS)
         set(OTHER_LIBS -lGLESv2 -lEGL -ldl)
+        add_definitions(-D__WEBOS__)
     endif()
 
     if(PS3_PPU)

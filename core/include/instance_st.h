@@ -1,3 +1,24 @@
+/* Los datos de las variables (globales, locales, publicas) de los procesos y modulos no estan alineados a su tamano:
+   en LG webOS (ARM de 32 bits, "Bus error" en un double/int64 suelto) se acceden con tipos de alineacion 1; en el
+   resto de plataformas son los tipos normales (codigo identico al de siempre) */
+#ifndef BGD_UNALIGNED_TYPES
+#define BGD_UNALIGNED_TYPES
+#include <stdint.h>
+#ifdef __WEBOS__
+#define BGD_UA __attribute__((aligned(1)))
+#else
+#define BGD_UA
+#endif
+typedef uint64_t BGD_UA bgd_u64;
+typedef int64_t  BGD_UA bgd_i64;
+typedef uint32_t BGD_UA bgd_u32;
+typedef int32_t  BGD_UA bgd_i32;
+typedef uint16_t BGD_UA bgd_u16;
+typedef int16_t  BGD_UA bgd_i16;
+typedef float    BGD_UA bgd_f32;
+typedef double   BGD_UA bgd_f64;
+#endif
+
 /*
  *  Copyright (C) SplinterGU (Fenix/BennuGD) (Since 2006)
  *  Copyright (C) 2002-2006 Fenix Team (Fenix)
@@ -104,14 +125,14 @@ typedef struct _instance {
 
 /* Macros for accessing local or private instance data. */
 
-#define LOCQWORD(a,b)   ( *(uint64_t *) ((uint8_t *)(a->locdata)+b) )
-#define LOCDWORD(a,b)   ( *(uint32_t *) ((uint8_t *)(a->locdata)+b) )
-#define LOCWORD(a,b)    ( *(uint16_t *) ((uint8_t *)(a->locdata)+b) )
+#define LOCQWORD(a,b)   ( *(bgd_u64 *) ((uint8_t *)(a->locdata)+b) )
+#define LOCDWORD(a,b)   ( *(bgd_u32 *) ((uint8_t *)(a->locdata)+b) )
+#define LOCWORD(a,b)    ( *(bgd_u16 *) ((uint8_t *)(a->locdata)+b) )
 #define LOCBYTE(a,b)    ( *(uint8_t  *) ((uint8_t *)(a->locdata)+b) )
 
-#define LOCINT64(a,b)   ( *(int64_t  *) ((uint8_t *)(a->locdata)+b) )
-#define LOCINT32(a,b)   ( *(int32_t  *) ((uint8_t *)(a->locdata)+b) )
-#define LOCINT16(a,b)   ( *(int16_t  *) ((uint8_t *)(a->locdata)+b) )
+#define LOCINT64(a,b)   ( *(bgd_i64 *) ((uint8_t *)(a->locdata)+b) )
+#define LOCINT32(a,b)   ( *(bgd_i32 *) ((uint8_t *)(a->locdata)+b) )
+#define LOCINT16(a,b)   ( *(bgd_i16 *) ((uint8_t *)(a->locdata)+b) )
 #define LOCINT8(a,b)    ( *(int8_t   *) ((uint8_t *)(a->locdata)+b) )
 
 #define LOCUINT64(a,b)  LOCQWORD(a,b)
@@ -119,18 +140,18 @@ typedef struct _instance {
 #define LOCUINT16(a,b)  LOCWORD(a,b)
 #define LOCUINT8(a,b)   LOCBYTE(a,b)
 
-#define LOCFLOAT(a,b)   ( *(float   *) ((uint8_t *)(a->locdata)+b) )
-#define LOCDOUBLE(a,b)  ( *(double  *) ((uint8_t *)(a->locdata)+b) )
+#define LOCFLOAT(a,b)   ( *(bgd_f32 *) ((uint8_t *)(a->locdata)+b) )
+#define LOCDOUBLE(a,b)  ( *(bgd_f64 *) ((uint8_t *)(a->locdata)+b) )
 
 
-#define PRIQWORD(a,b)   ( *(uint64_t *) ((uint8_t *)(a->pridata)+b) )
-#define PRIDWORD(a,b)   ( *(uint32_t *) ((uint8_t *)(a->pridata)+b) )
-#define PRIWORD(a,b)    ( *(uint16_t *) ((uint8_t *)(a->pridata)+b) )
+#define PRIQWORD(a,b)   ( *(bgd_u64 *) ((uint8_t *)(a->pridata)+b) )
+#define PRIDWORD(a,b)   ( *(bgd_u32 *) ((uint8_t *)(a->pridata)+b) )
+#define PRIWORD(a,b)    ( *(bgd_u16 *) ((uint8_t *)(a->pridata)+b) )
 #define PRIBYTE(a,b)    ( *(uint8_t  *) ((uint8_t *)(a->pridata)+b) )
 
-#define PRIINT64(a,b)   ( *(int64_t  *) ((uint8_t *)(a->pridata)+b) )
-#define PRIINT32(a,b)   ( *(int32_t  *) ((uint8_t *)(a->pridata)+b) )
-#define PRIINT16(a,b)   ( *(int16_t  *) ((uint8_t *)(a->pridata)+b) )
+#define PRIINT64(a,b)   ( *(bgd_i64 *) ((uint8_t *)(a->pridata)+b) )
+#define PRIINT32(a,b)   ( *(bgd_i32 *) ((uint8_t *)(a->pridata)+b) )
+#define PRIINT16(a,b)   ( *(bgd_i16 *) ((uint8_t *)(a->pridata)+b) )
 #define PRIINT8(a,b)    ( *(int8_t   *) ((uint8_t *)(a->pridata)+b) )
 
 #define PRIUINT64(a,b)  PRIQWORD(a,b)
@@ -138,18 +159,18 @@ typedef struct _instance {
 #define PRIUINT16(a,b)  PRIWORD(a,b)
 #define PRIUINT8(a,b)   PRIBYTE(a,b)
 
-#define PRIFLOAT(a,b)   ( *(float    *) ((uint8_t *)(a->pridata)+b) )
-#define PRIDOUBLE(a,b)  ( *(double   *) ((uint8_t *)(a->pridata)+b) )
+#define PRIFLOAT(a,b)   ( *(bgd_f32 *) ((uint8_t *)(a->pridata)+b) )
+#define PRIDOUBLE(a,b)  ( *(bgd_f64 *) ((uint8_t *)(a->pridata)+b) )
 
 
-#define PUBQWORD(a,b)   ( *(uint64_t *) ((uint8_t *)(a->pubdata)+b) )
-#define PUBDWORD(a,b)   ( *(uint32_t *) ((uint8_t *)(a->pubdata)+b) )
-#define PUBWORD(a,b)    ( *(uint16_t *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBQWORD(a,b)   ( *(bgd_u64 *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBDWORD(a,b)   ( *(bgd_u32 *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBWORD(a,b)    ( *(bgd_u16 *) ((uint8_t *)(a->pubdata)+b) )
 #define PUBBYTE(a,b)    ( *(uint8_t  *) ((uint8_t *)(a->pubdata)+b) )
 
-#define PUBINT64(a,b)   ( *(int64_t  *) ((uint8_t *)(a->pubdata)+b) )
-#define PUBINT32(a,b)   ( *(int32_t  *) ((uint8_t *)(a->pubdata)+b) )
-#define PUBINT16(a,b)   ( *(int16_t  *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBINT64(a,b)   ( *(bgd_i64 *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBINT32(a,b)   ( *(bgd_i32 *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBINT16(a,b)   ( *(bgd_i16 *) ((uint8_t *)(a->pubdata)+b) )
 #define PUBINT8(a,b)    ( *(int8_t   *) ((uint8_t *)(a->pubdata)+b) )
 
 #define PUBUINT64(a,b)  PUBQWORD(a,b)
@@ -157,18 +178,18 @@ typedef struct _instance {
 #define PUBUINT16(a,b)  PUBWORD(a,b)
 #define PUBUINT8(a,b)   PUBBYTE(a,b)
 
-#define PUBFLOAT(a,b)   ( *(float    *) ((uint8_t *)(a->pubdata)+b) )
-#define PUBDOUBLE(a,b)  ( *(double   *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBFLOAT(a,b)   ( *(bgd_f32 *) ((uint8_t *)(a->pubdata)+b) )
+#define PUBDOUBLE(a,b)  ( *(bgd_f64 *) ((uint8_t *)(a->pubdata)+b) )
 
 
-#define GLOQWORD(b)     ( *(uint64_t *) ((uint8_t *)(globaldata)+b) )
-#define GLODWORD(b)     ( *(uint32_t *) ((uint8_t *)(globaldata)+b) )
-#define GLOWORD(b)      ( *(uint16_t *) ((uint8_t *)(globaldata)+b) )
+#define GLOQWORD(b)     ( *(bgd_u64 *) ((uint8_t *)(globaldata)+b) )
+#define GLODWORD(b)     ( *(bgd_u32 *) ((uint8_t *)(globaldata)+b) )
+#define GLOWORD(b)      ( *(bgd_u16 *) ((uint8_t *)(globaldata)+b) )
 #define GLOBYTE(b)      ( *(uint8_t  *) ((uint8_t *)(globaldata)+b) )
 
-#define GLOINT64(b)     ( *(int64_t  *) ((uint8_t *)(globaldata)+b) )
-#define GLOINT32(b)     ( *(int32_t  *) ((uint8_t *)(globaldata)+b) )
-#define GLOINT16(b)     ( *(int16_t  *) ((uint8_t *)(globaldata)+b) )
+#define GLOINT64(b)     ( *(bgd_i64 *) ((uint8_t *)(globaldata)+b) )
+#define GLOINT32(b)     ( *(bgd_i32 *) ((uint8_t *)(globaldata)+b) )
+#define GLOINT16(b)     ( *(bgd_i16 *) ((uint8_t *)(globaldata)+b) )
 #define GLOINT8(b)      ( *(int8_t   *) ((uint8_t *)(globaldata)+b) )
 
 #define GLOUINT64(b)    GLOQWORD(b)
@@ -176,7 +197,7 @@ typedef struct _instance {
 #define GLOUINT16(b)    GLOWORD(b)
 #define GLOUINT8(b)     GLOBYTE(b)
 
-#define GLOFLOAT(b)     ( *(float    *) ((uint8_t *)(globaldata)+b) )
-#define GLODOUBLE(b)    ( *(double   *) ((uint8_t *)(globaldata)+b) )
+#define GLOFLOAT(b)     ( *(bgd_f32 *) ((uint8_t *)(globaldata)+b) )
+#define GLODOUBLE(b)    ( *(bgd_f64 *) ((uint8_t *)(globaldata)+b) )
 
 #endif

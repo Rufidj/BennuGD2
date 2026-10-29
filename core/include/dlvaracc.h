@@ -31,6 +31,27 @@
 
 /* --------------------------------------------------------------------------- */
 
+/* Los datos de las variables (globales, locales, publicas) de los procesos y modulos no estan alineados a su tamano:
+   en LG webOS (ARM de 32 bits, "Bus error" en un double/int64 suelto) se acceden con tipos de alineacion 1; en el
+   resto de plataformas son los tipos normales (codigo identico al de siempre) */
+#ifndef BGD_UNALIGNED_TYPES
+#define BGD_UNALIGNED_TYPES
+#include <stdint.h>
+#ifdef __WEBOS__
+#define BGD_UA __attribute__((aligned(1)))
+#else
+#define BGD_UA
+#endif
+typedef uint64_t BGD_UA bgd_u64;
+typedef int64_t  BGD_UA bgd_i64;
+typedef uint32_t BGD_UA bgd_u32;
+typedef int32_t  BGD_UA bgd_i32;
+typedef uint16_t BGD_UA bgd_u16;
+typedef int16_t  BGD_UA bgd_i16;
+typedef float    BGD_UA bgd_f32;
+typedef double   BGD_UA bgd_f64;
+#endif
+
 #include <stdint.h>
 
 /* --------------------------------------------------------------------------- */
@@ -81,14 +102,14 @@
 #define LOCADDR(m,a,b)    ((uint8_t *)(intptr_t)((a)->locdata) + (uint64_t)(intptr_t)m##_locals_fixup[b].data_offset)
 #define GLOADDR(m,a)      (m##_globals_fixup[a].data_offset)
 
-#define LOCQWORD(m,a,b)   (*(uint64_t *)LOCADDR(m,a,b))
-#define LOCDWORD(m,a,b)   (*(uint32_t *)LOCADDR(m,a,b))
-#define LOCWORD(m,a,b)    (*(uint16_t *)LOCADDR(m,a,b))
+#define LOCQWORD(m,a,b)   (*(bgd_u64 *)LOCADDR(m,a,b))
+#define LOCDWORD(m,a,b)   (*(bgd_u32 *)LOCADDR(m,a,b))
+#define LOCWORD(m,a,b)    (*(bgd_u16 *)LOCADDR(m,a,b))
 #define LOCBYTE(m,a,b)    (*(uint8_t  *)LOCADDR(m,a,b))
 
-#define LOCINT64(m,a,b)   (*(int64_t  *)LOCADDR(m,a,b))
-#define LOCINT32(m,a,b)   (*(int32_t  *)LOCADDR(m,a,b))
-#define LOCINT16(m,a,b)   (*(int16_t  *)LOCADDR(m,a,b))
+#define LOCINT64(m,a,b)   (*(bgd_i64 *)LOCADDR(m,a,b))
+#define LOCINT32(m,a,b)   (*(bgd_i32 *)LOCADDR(m,a,b))
+#define LOCINT16(m,a,b)   (*(bgd_i16 *)LOCADDR(m,a,b))
 #define LOCINT8(m,a,b)    (*(int8_t   *)LOCADDR(m,a,b))
 
 #define LOCUINT64(m,a,b)  LOCQWORD(m,a,b)
@@ -96,18 +117,18 @@
 #define LOCUINT16(m,a,b)  LOCWORD(m,a,b)
 #define LOCUINT8(m,a,b)   LOCBYTE(m,a,b)
 
-#define LOCFLOAT(m,a,b)   (*(float    *)LOCADDR(m,a,b))
-#define LOCDOUBLE(m,a,b)  (*(double   *)LOCADDR(m,a,b))
+#define LOCFLOAT(m,a,b)   (*(bgd_f32 *)LOCADDR(m,a,b))
+#define LOCDOUBLE(m,a,b)  (*(bgd_f64 *)LOCADDR(m,a,b))
 
 
-#define GLOQWORD(m,a)     (*(uint64_t *)GLOADDR(m,a))
-#define GLODWORD(m,a)     (*(uint32_t *)GLOADDR(m,a))
-#define GLOWORD(m,a)      (*(uint16_t *)GLOADDR(m,a))
+#define GLOQWORD(m,a)     (*(bgd_u64 *)GLOADDR(m,a))
+#define GLODWORD(m,a)     (*(bgd_u32 *)GLOADDR(m,a))
+#define GLOWORD(m,a)      (*(bgd_u16 *)GLOADDR(m,a))
 #define GLOBYTE(m,a)      (*(uint8_t  *)GLOADDR(m,a))
 
-#define GLOINT64(m,a)     (*(int64_t  *)GLOADDR(m,a))
-#define GLOINT32(m,a)     (*(int32_t  *)GLOADDR(m,a))
-#define GLOINT16(m,a)     (*(int16_t  *)GLOADDR(m,a))
+#define GLOINT64(m,a)     (*(bgd_i64 *)GLOADDR(m,a))
+#define GLOINT32(m,a)     (*(bgd_i32 *)GLOADDR(m,a))
+#define GLOINT16(m,a)     (*(bgd_i16 *)GLOADDR(m,a))
 #define GLOINT8(m,a)      (*(int8_t   *)GLOADDR(m,a))
 
 #define GLOUINT64(m,a)    GLOQWORD(m,a)
@@ -115,8 +136,8 @@
 #define GLOUINT16(m,a)    GLOWORD(m,a)
 #define GLOUINT8(m,a)     GLOBYTE(m,a)
 
-#define GLOFLOAT(m,a)     (*(float    *)GLOADDR(m,a))
-#define GLODOUBLE(m,a)    (*(double   *)GLOADDR(m,a))
+#define GLOFLOAT(m,a)     (*(bgd_f32 *)GLOADDR(m,a))
+#define GLODOUBLE(m,a)    (*(bgd_f64 *)GLOADDR(m,a))
 
 
 /* --------------------------------------------------------------------------- */
