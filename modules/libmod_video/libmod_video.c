@@ -147,6 +147,8 @@ typedef struct {
     int             hwpc;                      /* PC: FFmpeg's hardware decoder (VAAPI, D3D11VA...)  */
     int             hwkind;                    /* 0 software, 1 NVDEC (cuvid), 2 hwaccel de FFmpeg  */
     int             ndl_reopen;                /* a seek: the TV's pipeline must start again at the picture time of the next unit */
+    double          mh_last;                   /* diagnostic: when the mixer last asked for audio, and how late the worst request of this period was */
+    double          mh_late_max; int mh_late_n, mh_calls;
     int             a_under;                   /* mixer callbacks that found the audio ring short (diagnostic) */
     SDL_Thread      * ndl_thr;                 /* LG webOS: hands the access units to the TV at their time (own thread: the program's frame loop is too coarse and jittery) */
     int             ndl_codec;
@@ -314,6 +316,11 @@ static void mix_hook( void * udata, Uint8 * stream, int len ) {
     if ( !v || !v->has_audio ) return;
 
     SDL_LockMutex( v->mx );
+    {   /* how regular the mixer's requests are: one every len / (rate * channels * bytes) seconds; a late one is an audible click */
+        double t = now_s( CLOCK_MONOTONIC ), per = v->a_rate > 0 ? ( double ) len / ( double ) ( v->a_rate * v->a_ch * v->a_bps ) : 0;
+        if ( v->mh_last > 0 && per > 0 ) { double late = ( t - v->mh_last ) - per; v->mh_calls++; if ( late > v->mh_late_max ) v->mh_late_max = late; if ( late > per * 0.5 ) v->mh_late_n++; }
+        v->mh_last = t;
+    }
     if ( v->playing && !v->paused ) {
         size_t n = ( size_t ) len < v->an ? ( size_t ) len : v->an;
         if ( n < ( size_t ) len ) v->a_under++;
@@ -1073,13 +1080,17 @@ static int ndl_pump( void * arg ) {
     VIDEO * v = ( VIDEO * ) arg;
     double anchor_wall = 0, anchor_media = 0;
     int have = 0;
+    double cpu_t0 = now_s( CLOCK_PROCESS_CPUTIME_ID ), wall_t0 = now_s( CLOCK_MONOTONIC );
     Uint32 rep_t = SDL_GetTicks();
     SDL_LockMutex( v->mx );
     while ( !v->quit ) {
         if ( getenv( "BGD_NDLLOG" ) && SDL_GetTicks() - rep_t >= 2000 ) {
             rep_t = SDL_GetTicks();
-            fprintf( stderr, "NDL: estado: unidades en cola %d/%d, audio en cola %.0f ms, cortes de audio %d, reproduciendo %d\n", v->vq_n, v->vq_size,
-                     v->a_rate > 0 ? 1000.0 * v->an / ( double ) ( v->a_rate * v->a_ch * v->a_bps ) : 0.0, v->a_under, v->playing && !v->paused );
+            fprintf( stderr, "NDL: estado: unidades en cola %d/%d, audio en cola %.0f ms, cortes de audio %d, reproduciendo %d | peticiones de audio %d: la peor llego %.0f ms tarde, %d tardias | CPU de la app %.0f%%\n", v->vq_n, v->vq_size,
+                     v->a_rate > 0 ? 1000.0 * v->an / ( double ) ( v->a_rate * v->a_ch * v->a_bps ) : 0.0, v->a_under, v->playing && !v->paused,
+                     v->mh_calls, v->mh_late_max * 1000.0, v->mh_late_n,
+                     100.0 * ( now_s( CLOCK_PROCESS_CPUTIME_ID ) - cpu_t0 ) / ( now_s( CLOCK_MONOTONIC ) - wall_t0 ) );
+            v->mh_calls = 0; v->mh_late_n = 0; v->mh_late_max = 0; cpu_t0 = now_s( CLOCK_PROCESS_CPUTIME_ID ); wall_t0 = now_s( CLOCK_MONOTONIC );
             fflush( stderr );
         }
         if ( !( v->playing && !v->paused && v->vq_n > 0 ) ) { have = 0; SDL_CondWaitTimeout( v->cond, v->mx, 10 ); continue; }

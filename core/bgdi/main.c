@@ -289,7 +289,14 @@ int main( int argc, char *argv[] ) {
                 if ( nl ) *nl = 0;
                 if ( !eq ) continue;
                 *eq = 0;
-                if ( !strcmp( ln, "BGD_LOG" ) ) { freopen( eq + 1, "w", stdout ); freopen( eq + 1, "a", stderr ); }
+                if ( !strcmp( ln, "BGD_LOG" ) ) {
+                    /* every start runs as a different user, so a fixed name left by the last run cannot be written: "%p" in the name becomes the process id */
+                    char path[ 512 ], pid[ 16 ]; char * pc = strstr( eq + 1, "%p" );
+                    snprintf( pid, sizeof( pid ), "%d", ( int ) getpid() );
+                    if ( pc ) { size_t h = ( size_t ) ( pc - ( eq + 1 ) ); snprintf( path, sizeof( path ), "%.*s%s%s", ( int ) h, eq + 1, pid, pc + 2 ); }
+                    else snprintf( path, sizeof( path ), "%s", eq + 1 );
+                    freopen( path, "w", stdout ); freopen( path, "a", stderr );
+                }
                 else setenv( ln, eq + 1, 1 );
             }
             fclose( ef );
