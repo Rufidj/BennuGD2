@@ -105,11 +105,17 @@ typedef struct _scroll_Extra_data {
     CUSTOM_BLENDMODE custom_blend_mode1;
     int64_t blend_mode2;
     CUSTOM_BLENDMODE custom_blend_mode2;
-    BGD_SHADER * shader1;
-    BGD_SHADER_PARAMETERS * shader_params1;
-    BGD_SHADER * shader2;
-    BGD_SHADER_PARAMETERS * shader_params2;
+    /* en los datos del programa (DCB compilado en 64 bits) cada puntero ocupa 8 bytes: en plataformas de 32 bits
+       (webOS, Vita...) el puntero solo mide 4 y esta estructura, superpuesta al array scroll[], quedaba mas corta
+       y scroll[n>0] se leia en el sitio equivocado. La union mantiene el hueco de 8 bytes y el nombre del campo. */
+    union { BGD_SHADER * shader1;                   int64_t _shader1_slot; };
+    union { BGD_SHADER_PARAMETERS * shader_params1; int64_t _shader_params1_slot; };
+    union { BGD_SHADER * shader2;                   int64_t _shader2_slot; };
+    union { BGD_SHADER_PARAMETERS * shader_params2; int64_t _shader_params2_slot; };
 } __PACKED SCROLL_EXTRA_DATA;
+
+/* tamano de un elemento de "STRUCT scroll[63]" en el DCB (ver libbggfx_exports.h) */
+_Static_assert( sizeof( SCROLL_EXTRA_DATA ) == 256, "SCROLL_EXTRA_DATA no coincide con el struct scroll del DCB" );
 
 #ifdef __GNUC__
 #pragma pack()
