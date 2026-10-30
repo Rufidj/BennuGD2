@@ -55,5 +55,6 @@ void     torrent_set_upload_limit( int bytes_per_sec );
 void     torrent_set_options( int extra_trackers, int dht );
 /* how many MB past the play position are downloaded (64..8192, 192 by default): raise it when a big buffer is needed */
 void     torrent_set_ahead( int mb );
+void     torrent_set_cache_limit( int mb );      /* cache file at most this big (MB): frees what was already watched; 0 = no limit (Linux) */
 
 #endif

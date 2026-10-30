@@ -5,6 +5,9 @@
  *  a "server" thread accepts the local HTTP connections and each connection has its own thread. One mutex (g_mu)
  *  protects all the shared state; the engine thread holds it except while it waits in poll().
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* fallocate(): giving the pieces already watched back to the disk */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +42,10 @@ typedef SOCKET sock_t;
 #define BAD_SOCK INVALID_SOCKET
 #else
 #include <unistd.h>
+#include <fcntl.h>
+#ifdef __linux__
+#include <linux/falloc.h>     /* FALLOC_FL_PUNCH_HOLE */
+#endif
 #include <poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -509,6 +516,37 @@ static void piece_done_check( Torrent * t, int pi ) {
         t->hashfails++;
         for ( b = 0; b < nb; b++ ) t->bst[( size_t ) pi * t->bpp + b] = 0;
     }
+}
+
+/* Cache limit. The cache file keeps every piece that was downloaded, so watching a big torrent on a device with little disk (an LG TV: ~800 MB free
+ * for the whole app) fills the disk. With a limit set, once the cache holds more than that, the pieces well BEHIND the play position are given
+ * back to the disk (a hole in the sparse file) and forgotten; they are downloaded again if the viewer goes back. The start and the end of the file
+ * (the containers' headers and index) are always kept. 0 = no limit. Linux only (fallocate). */
+static int64_t g_cache_limit = 0;
+void torrent_set_cache_limit( int mb ) { g_cache_limit = mb > 0 ? ( int64_t ) mb << 20 : 0; }
+
+static void evict_behind( Torrent * t ) {
+#if defined( __linux__ ) && defined( FALLOC_FL_PUNCH_HOLE )
+    int64_t reader, keep_back = ( int64_t ) 48 << 20;
+    int rp, hp, tp, i, b, stop, evicted = 0;
+    if ( g_cache_limit <= 0 || t->fd < 0 || t->plen <= 0 || ( int64_t ) t->nhave * t->plen <= g_cache_limit ) return;
+    reader = t->reader_abs < t->sel_off ? t->sel_off : t->reader_abs;
+    rp = ( int ) ( reader / t->plen );
+    hp = ( int ) ( ( t->sel_off + HEAD_BYTES - 1 ) / t->plen );
+    tp = ( int ) ( ( t->sel_off + t->sel_len - HEAD_BYTES ) / t->plen );
+    stop = rp - ( int ) ( keep_back / t->plen ) - 1;
+    if ( stop >= tp ) stop = tp - 1;
+    for ( i = hp + 1; i <= stop && ( int64_t ) t->nhave * t->plen > g_cache_limit * 9 / 10; i++ ) {
+        if ( !t->have[i] ) continue;
+        if ( fallocate( t->fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, ( off_t ) i * t->plen, ( off_t ) piece_len( t, i ) ) != 0 ) { g_cache_limit = 0; return; }   /* not supported here: no more tries */
+        t->have[i] = 0; t->nhave--;
+        for ( b = 0; b < t->bpp; b++ ) t->bst[( size_t ) i * t->bpp + b] = 0;
+        evicted++;
+    }
+    if ( evicted ) { static int rep = 0; if ( ++rep % 20 == 1 ) tlog( "cache: %d pieces behind the play position given back to the disk (limit %d MB, now %d MB)", evicted, ( int ) ( g_cache_limit >> 20 ), ( int ) ( ( int64_t ) t->nhave * t->plen >> 20 ) ); }
+#else
+    ( void ) t;
+#endif
 }
 
 /* the pieces we want, in the order we want them: the start and end of the file, then from the play position forward */
@@ -1020,6 +1058,7 @@ static void tor_tick( Torrent * t ) {
             }
             free( buf );
         }
+        evict_behind( t );
         build_order( t );
         for ( i = 0; i < MAX_PEERS; i++ ) {
             Peer * p = t->peers[i];
@@ -1625,6 +1664,9 @@ static int server_thread( void * arg ) {
 
 /* ------------------------------------------------------------------------------------------------ init / shutdown */
 int torrent_init( const char * cache_dir ) {
+#ifdef __WEBOS__
+    { const char * e = getenv( "BGD_TORRENT_CACHE_MB" ); torrent_set_cache_limit( e && *e ? atoi( e ) : 400 ); }   /* the TV's app disk is small */
+#endif
     struct sockaddr_in sa; socklen_t sl = sizeof sa; int i, one = 1;
     if ( g_run ) return 0;
 #ifdef _WIN32
