@@ -146,6 +146,7 @@ typedef struct {
     int             fake_hw;                   /* PC test: NV12/P010 made with swscale              */
     int             hwpc;                      /* PC: FFmpeg's hardware decoder (VAAPI, D3D11VA...)  */
     int             hwkind;                    /* 0 software, 1 NVDEC (cuvid), 2 hwaccel de FFmpeg  */
+    double          ndl_base;                  /* seconds taken off every picture time handed to the TV, so its time line starts near 0 (live streams count from hours ago) */
     int             ndl_reopen;                /* a seek: the TV's pipeline must start again at the picture time of the next unit */
     double          mh_last;                   /* diagnostic: when the mixer last asked for audio, and how late the worst request of this period was */
     double          mh_late_max; int mh_late_n, mh_calls;
@@ -1096,8 +1097,13 @@ static int ndl_pump( void * arg ) {
         if ( !( v->playing && !v->paused && v->vq_n > 0 ) ) { have = 0; SDL_CondWaitTimeout( v->cond, v->mx, 10 ); continue; }
 
         if ( v->ndl_reopen ) {                                  /* after a seek: restart the TV's pipeline at the picture time of the first unit */
+            /* The pipeline only starts cleanly at picture time 0: with a first picture at any other time (a live HLS channel counts from hours ago,
+               34000 s; a seek lands at minute 40) it prerolls nothing and the picture stays black while the sound plays. Kodi gets there with
+               setTimeToDecode + a segment event; here the picture times are rebased so that the first unit is 0 (earlier ones clamp to 0). */
+            double first = v->vq[v->vq_r].ndl_pts;
+            v->ndl_base = first > 0.0 ? first : 0.0;
             ndl_close();
-            if ( ndl_open( v->ndl_codec, v->w, v->h, ( int64_t ) ( v->vq[v->vq_r].ndl_pts * 1e9 ) ) < 0 ) fprintf( stderr, "libmod_video: could not restart the TV's video decoder after the seek\n" );
+            if ( ndl_open( v->ndl_codec, v->w, v->h, ( int64_t ) ( ( first - v->ndl_base ) * 1e9 ) ) < 0 ) fprintf( stderr, "libmod_video: could not restart the TV's video decoder after the seek\n" );
             v->ndl_reopen = 0; have = 0;
         }
         double dts = v->vq[v->vq_r].pts;
@@ -1125,7 +1131,7 @@ static int ndl_pump( void * arg ) {
             if ( v->quit || v->seek_req || !( v->playing && !v->paused && v->vq_n > 0 ) ) continue;
         }
         VFRAME * f = &v->vq[v->vq_r];
-        ndl_submit( f->rgba, f->size, ( int64_t ) ( f->ndl_pts * 1000000.0 ) );
+        { double t = f->ndl_pts - v->ndl_base; ndl_submit( f->rgba, f->size, ( int64_t ) ( ( t > 0 ? t : 0 ) * 1000000.0 ) ); }
         v->vq_r = ( v->vq_r + 1 ) % v->vq_size; v->vq_n--;
         SDL_CondSignal( v->cond );
     }
