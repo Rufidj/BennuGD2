@@ -27,7 +27,10 @@ int ndl_available( void ) {
     return g_avail;
 }
 
-int ndl_open( int codec, int w, int h ) {
+extern void webos_starfish_set_pts( long long ns );
+extern long webos_starfish_pause( int pause );
+
+int ndl_open( int codec, int w, int h, int64_t pts_ns ) {
     if ( g_open || !ndl_available() ) return -1;
     /* the id of the running app (BGD_WEBOS_APPID in bgd.env overrides it) */
     char cwd[ 512 ], * id = getenv( "BGD_WEBOS_APPID" );
@@ -37,6 +40,7 @@ int ndl_open( int codec, int w, int h ) {
     }
     { GLint ab = -1, rb = -1; int sa = -1; glGetIntegerv( GL_ALPHA_BITS, &ab ); glGetIntegerv( GL_RED_BITS, &rb ); SDL_GL_GetAttribute( SDL_GL_ALPHA_SIZE, &sa );
       NLOG( "framebuffer: alpha bits %d (SDL attr %d), red bits %d", ab, sa, rb ); }
+    webos_starfish_set_pts( ( long long ) pts_ns );
     NLOG( "Init(%s)...", id );
     if ( NDL_DirectMediaInit( id, ndl_released ) != 0 ) { fprintf( stderr, "libmod_video: NDL init: %s\n", NDL_DirectMediaGetError() ); return -2; }
     NDL_DIRECTMEDIA_DATA_INFO_T info;
@@ -96,10 +100,13 @@ int ndl_submit( const uint8_t * au, size_t size, int64_t pts_us ) {
 
 void ndl_flush( void ) { if ( g_open ) NDL_DirectVideoFlushRenderBuffer(); }
 
+void ndl_pause( int paused ) { if ( g_open ) { long r = webos_starfish_pause( paused ); NLOG( "%s -> %ld", paused ? "Pause" : "Play", r ); } }
+
 #else
 
 int  ndl_available( void ) { return 0; }
-int  ndl_open( int codec, int w, int h ) { ( void ) codec; ( void ) w; ( void ) h; return -1; }
+int  ndl_open( int codec, int w, int h, int64_t pts_ns ) { ( void ) codec; ( void ) w; ( void ) h; ( void ) pts_ns; return -1; }
+void ndl_pause( int paused ) { ( void ) paused; }
 void ndl_close( void ) {}
 int  ndl_submit( const uint8_t * au, size_t size, int64_t pts_us ) { ( void ) au; ( void ) size; ( void ) pts_us; return -1; }
 void ndl_flush( void ) {}

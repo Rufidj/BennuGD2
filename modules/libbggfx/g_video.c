@@ -420,7 +420,11 @@ int gr_set_mode( int width, int height, int flags ) {
     SDL_SetRenderDrawColor( gRenderer, 0x00, 0x00, 0x00, 0xFF );
 #endif
 
+#ifdef __WEBOS__
+    SDL_ShowCursor( 1 ) ;     /* the TV draws the Magic Remote pointer itself and only sends its events while the cursor is shown */
+#else
     SDL_ShowCursor( 0 ) ;
+#endif
 
     scr_initialized = 1 ;
 

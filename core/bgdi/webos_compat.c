@@ -61,6 +61,8 @@ static void webos_crash(int sig, siginfo_t *si, void *ctx) {
     _exit(128 + sig);
 }
 
+static void webos_term(int sig) { fprintf(stderr, "KEYLOG senal %d recibida (el sistema cierra la app)\n", sig); fflush(stderr); _exit(0); }
+
 static void webos_atexit(void) {
     void * bt[24];
     int n = backtrace( bt, 24 );
@@ -77,6 +79,7 @@ __attribute__((constructor)) static void webos_crash_init(void) {
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGSEGV, &sa, NULL);
+    { struct sigaction st; memset(&st, 0, sizeof(st)); st.sa_handler = webos_term; sigaction(SIGTERM, &st, NULL); sigaction(SIGHUP, &st, NULL); }
     atexit(webos_atexit);
 }
 #endif
@@ -93,6 +96,11 @@ __attribute__((constructor)) static void webos_crash_init(void) {
 
 long webos_starfish_load( void * self, const char * payload, void ( * cb )( int, long long, const char * ) )
     __asm__( "_ZN17StarfishMediaAPIs4LoadEPKcPFvixS1_E" );
+
+/* the pipeline object of the running NDL player (the 'this' of the Load call) and the picture time it starts at, in ns */
+static void * g_starfish_self = NULL;
+static long long g_pts_to_decode_ns = 0;
+void webos_starfish_set_pts( long long ns ) { g_pts_to_decode_ns = ns; }
 
 typedef long ( * starfish_load_fn )( void *, const char *, void ( * )( int, long long, const char * ) );
 
@@ -131,6 +139,34 @@ long webos_starfish_load( void * self, const char * payload, void ( * cb )( int,
             payload = mod;
         }
     }
+    /* experiment: BGD_NDL_KODI=1 asks the pipeline the way Kodi does (transport BUFFERSTREAM, no low-delay, no audio: our own mixer plays it), keeping
+       the window, the codec and the size of the original request, and starts it with Play() as Kodi does */
+    int kodi = 0;
+    if ( payload && !getenv( "BGD_NDL_LOWDELAY" ) && !getenv( "BGD_NDL_NOKODI" ) ) {
+        char app[ 128 ] = "", win[ 128 ] = "", codec[ 16 ] = "H264";
+        int w = 0, h = 0;
+        const char * q;
+        if ( ( q = strstr( payload, "\"appId\":\"" ) ) ) sscanf( q + 9, "%127[^\"]", app );
+        if ( ( q = strstr( payload, "\"windowId\":\"" ) ) ) sscanf( q + 12, "%127[^\"]", win );
+        if ( ( q = strstr( payload, "\"video\":\"" ) ) ) sscanf( q + 9, "%15[^\"]", codec );
+        if ( ( q = strstr( payload, "\"videoWidth\":" ) ) ) sscanf( q + 13, "%d", &w );
+        if ( ( q = strstr( payload, "\"videoHeight\":" ) ) ) sscanf( q + 14, "%d", &h );
+        char * t = ( char * ) malloc( 4096 );
+        if ( t ) {
+            snprintf( t, 4096,
+                "{\"args\":[{\"mediaTransportType\":\"BUFFERSTREAM\",\"option\":{\"appId\":\"%s\",\"windowId\":\"%s\",\"needAudio\":false,"
+                "\"transmission\":{\"contentsType\":\"LIVE\",\"trickType\":\"client-side\"},\"seekMode\":\"keep-rate\",\"useDroppedFrameEvent\":true,"
+                "\"externalStreamingInfo\":{\"contents\":{\"codec\":{\"video\":\"%s\"},\"format\":\"RAW\",\"provider\":\"%s\","
+                "\"esInfo\":{\"pauseAtDecodeTime\":true,\"seperatedPTS\":true,\"ptsToDecode\":%lld,\"videoWidth\":%d,\"videoHeight\":%d}},"
+                "\"streamQualityInfo\":true,\"streamQualityInfoNonFlushable\":true,\"streamQualityInfoCorruptedFrame\":true,"
+                "\"bufferingCtrInfo\":{\"preBufferByte\":0,\"bufferMinLevel\":0,\"bufferMaxLevel\":0,\"qBufferLevelVideo\":0,"
+                "\"srcBufferLevelVideo\":{\"minimum\":0,\"maximum\":8388608},\"qBufferLevelAudio\":0,\"srcBufferLevelAudio\":{\"minimum\":0,\"maximum\":2097152}}},"
+                "\"adaptiveStreaming\":{\"adaptiveResolution\":true,\"maxWidth\":1920,\"maxHeight\":1080,\"maxFrameRate\":60}}}]}",
+                app, win, codec, app, g_pts_to_decode_ns, w, h );
+            free( mod ); mod = t; payload = mod; kodi = 1;
+            if ( getenv( "BGD_NDLLOG" ) ) { fprintf( stderr, "NDL: Load estilo Kodi: %s\n", mod ); fflush( stderr ); }
+        }
+    }
     /* experiment: BGD_NDL_TRANSPORT=<type> replaces the transport type of the request (DIRECTMEDIA-ES-PLAYER is the low-delay one) */
     if ( payload && getenv( "BGD_NDL_TRANSPORT" ) ) {
         const char * from = "DIRECTMEDIA-ES-PLAYER", * to = getenv( "BGD_NDL_TRANSPORT" );
@@ -146,7 +182,21 @@ long webos_starfish_load( void * self, const char * payload, void ( * cb )( int,
         }
     }
     r = real( self, payload, cb );
+    g_starfish_self = self;
+    if ( kodi ) {
+        typedef long ( * play_fn )( void * );
+        play_fn play = ( play_fn ) dlsym( RTLD_NEXT, "_ZN17StarfishMediaAPIs4PlayEv" );
+        long pr = play ? play( self ) : -99;
+        if ( getenv( "BGD_NDLLOG" ) ) { fprintf( stderr, "NDL: Load -> %ld, Play -> %ld\n", r, pr ); fflush( stderr ); }
+    }
     free( mod );
     return r;
+}
+
+/* pause / resume the TV's own clock (it runs the pictures by their time stamps, so it must stop while the program is paused) */
+long webos_starfish_pause( int pause ) {
+    typedef long ( * fn )( void * );
+    fn f = ( fn ) dlsym( RTLD_NEXT, pause ? "_ZN17StarfishMediaAPIs5PauseEv" : "_ZN17StarfishMediaAPIs4PlayEv" );
+    return ( f && g_starfish_self ) ? f( g_starfish_self ) : -1;
 }
 #endif

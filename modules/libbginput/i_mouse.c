@@ -80,7 +80,7 @@ void process_mouse_events() {
     while ( SDL_PeepEvents( &e, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEWHEEL ) > 0 ) {
         switch ( e.type ) {
             case SDL_MOUSEMOTION:
-
+                if ( getenv( "BGD_KEYLOG" ) ) { static int nm = 0; if ( ++nm % 30 == 1 ) { fprintf( stderr, "KEYLOG raton mov x=%d y=%d (n=%d)\n", e.motion.x, e.motion.y, nm ); fflush( stderr ); } }
 #ifdef USE_SDL2
                 GLOINT64( libbginput, MOUSEX ) = e.motion.x;
                 GLOINT64( libbginput, MOUSEY ) = e.motion.y;
@@ -92,6 +92,7 @@ void process_mouse_events() {
                 break;
 
             case SDL_MOUSEBUTTONDOWN:
+                if ( getenv( "BGD_KEYLOG" ) ) { fprintf( stderr, "KEYLOG raton boton %d clics %d\n", e.button.button, e.button.clicks ); fflush( stderr ); }
                 if ( e.button.button == SDL_BUTTON_LEFT )   GLOQWORD( libbginput, MOUSELEFT )   = e.button.clicks;
                 if ( e.button.button == SDL_BUTTON_MIDDLE ) GLOQWORD( libbginput, MOUSEMIDDLE ) = e.button.clicks;
                 if ( e.button.button == SDL_BUTTON_RIGHT )  GLOQWORD( libbginput, MOUSERIGHT )  = e.button.clicks;

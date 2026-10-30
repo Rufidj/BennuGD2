@@ -17,7 +17,8 @@
 #define NDL_CODEC_AV1  4
 
 int  ndl_available( void );
-int  ndl_open( int codec, int w, int h );               /* 0 = ok */
+int  ndl_open( int codec, int w, int h, int64_t pts_ns );   /* 0 = ok; pts_ns = time stamp of the first unit that will be sent */
+void ndl_pause( int paused );                            /* stops / resumes the TV's own clock */
 void ndl_close( void );
 int  ndl_submit( const uint8_t * au, size_t size, int64_t pts_us );   /* one access unit; 0 = ok */
 void ndl_flush( void );                                  /* seek: drop what the TV still holds */

@@ -64,10 +64,12 @@ void wm_events() {
     while ( SDL_PeepEvents( &e, 1, SDL_GETEVENT, SDL_QUIT, SDL_QUIT ) ) {
         /* UPDATE  exit status... initilized each frame */
         GLOQWORD( libbggfx, EXIT_STATUS ) = 1 ;
+        if ( getenv( "BGD_KEYLOG" ) ) { fprintf( stderr, "KEYLOG SDL_QUIT recibido\n" ); fflush( stderr ); }
 //        bgdrtm_exit( -1 );
     }
 
     while ( SDL_PeepEvents( &e, 1, SDL_GETEVENT, SDL_WINDOWEVENT, SDL_WINDOWEVENT ) ) {
+        if ( getenv( "BGD_KEYLOG" ) ) { fprintf( stderr, "KEYLOG SDL_WINDOWEVENT %d\n", ( int ) e.window.event ); fflush( stderr ); }
         switch ( e.window.event ) {
             //Get new dimensions and repaint on window size change
 /*

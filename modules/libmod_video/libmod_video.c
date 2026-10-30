@@ -100,6 +100,7 @@ static void switch_log_init( void ) {
 
 #define MAX_VIDEOS   16
 #define VQ_MAX       8                 /* most decoded video frames kept ahead  */
+#define VQ_RING      64                /* slots of the ring (LG webOS: access units, small, many) */
 #define VQ_BUDGET    ( ( size_t ) 96 << 20 )   /* memory the frame ring may take, per video */
 #define AUDIO_RING_S 2                 /* seconds of audio buffered            */
 
@@ -145,8 +146,10 @@ typedef struct {
     int             fake_hw;                   /* PC test: NV12/P010 made with swscale              */
     int             hwpc;                      /* PC: FFmpeg's hardware decoder (VAAPI, D3D11VA...)  */
     int             hwkind;                    /* 0 software, 1 NVDEC (cuvid), 2 hwaccel de FFmpeg  */
+    int             ndl_reopen;                /* a seek: the TV's pipeline must start again at the picture time of the next unit */
     int             a_under;                   /* mixer callbacks that found the audio ring short (diagnostic) */
     SDL_Thread      * ndl_thr;                 /* LG webOS: hands the access units to the TV at their time (own thread: the program's frame loop is too coarse and jittery) */
+    int             ndl_codec;
     int             ndl;                       /* LG webOS: the TV decodes and shows the picture on its own plane; the ring holds access units */
     AVBSFContext    * bsf;                     /* mp4 -> Annex B for the console decoder            */
     AVPacket        * bsf_pkt;
@@ -167,7 +170,7 @@ typedef struct {
     /* shared state, guarded by mx */
     SDL_mutex       * mx;
     SDL_cond        * cond;
-    VFRAME          vq[VQ_MAX];
+    VFRAME          vq[VQ_RING];
     int             vq_size;                   /* frames in the ring (3..VQ_MAX by frame size) */
     int             vq_r, vq_n;
     uint8_t         * abuf;            /* audio ring (interleaved, mixer format)*/
@@ -922,7 +925,7 @@ static void hw_switch_software( VIDEO * v ) {
     SDL_LockMutex( v->mx );
     double at = v->last_time;
     vq_clear( v );
-    for ( int i = 0; i < VQ_MAX; i++ ) { free( v->vq[i].rgba ); v->vq[i].rgba = NULL; }
+    for ( int i = 0; i < VQ_RING; i++ ) { free( v->vq[i].rgba ); v->vq[i].rgba = NULL; }
     v->vq_size = ( int ) ( VQ_BUDGET / ( ( size_t ) v->w * v->h * 4 ) );
     if ( v->vq_size > VQ_MAX ) v->vq_size = VQ_MAX;
     if ( v->vq_size < 3 ) v->vq_size = 3;
@@ -954,7 +957,7 @@ static int decode_thread( void * arg ) {
             int64_t ts = ( int64_t ) ( to * AV_TIME_BASE );
             avformat_seek_file( v->fmt, -1, INT64_MIN, ts, ts, 0 );
             if ( v->hw && !v->hw_fail ) { hwdec_reset( v->hw ); if ( v->bsf ) av_bsf_flush( v->bsf ); v->hw_skip_rasl = 1; }
-            if ( v->ndl ) { SDL_LockMutex( v->mx ); ndl_flush(); SDL_UnlockMutex( v->mx ); if ( v->bsf ) av_bsf_flush( v->bsf ); }
+            if ( v->ndl ) { SDL_LockMutex( v->mx ); v->ndl_reopen = 1; SDL_UnlockMutex( v->mx ); if ( v->bsf ) av_bsf_flush( v->bsf ); }
             if ( v->vctx && !v->ndl ) avcodec_flush_buffers( v->vctx );
             if ( v->actx ) avcodec_flush_buffers( v->actx );
             SDL_LockMutex( v->mx );
@@ -1060,6 +1063,8 @@ static void vid_tick( VIDEO * v ) {
 
 /* LG webOS: the access units go to the TV from this thread, each at its decode time by the audio clock (not from the program's frame loop, ~30 fps
    and irregular: a unit due 41 ms after the last left after 33 or 66 ms, which looked like judder) */
+#define NDL_LEAD 0.25      /* seconds a unit is handed over ahead of its decode time */
+
 static int ndl_pump( void * arg ) {
     /* The TV shows each unit at the first refresh after it arrives (FREERUN_IGNORE_SYNC), so ANY jitter in the hand-over (a few ms) turns into a
        picture shown one refresh late: the hand-over times must be very regular. The units are therefore put on a timeline of their own (wall clock
@@ -1079,6 +1084,11 @@ static int ndl_pump( void * arg ) {
         }
         if ( !( v->playing && !v->paused && v->vq_n > 0 ) ) { have = 0; SDL_CondWaitTimeout( v->cond, v->mx, 10 ); continue; }
 
+        if ( v->ndl_reopen ) {                                  /* after a seek: restart the TV's pipeline at the picture time of the first unit */
+            ndl_close();
+            if ( ndl_open( v->ndl_codec, v->w, v->h, ( int64_t ) ( v->vq[v->vq_r].ndl_pts * 1e9 ) ) < 0 ) fprintf( stderr, "libmod_video: could not restart the TV's video decoder after the seek\n" );
+            v->ndl_reopen = 0; have = 0;
+        }
         double dts = v->vq[v->vq_r].pts;
         double now_media = vid_clock( v ) - v->av_off_ms / 1000.0;
         double wall = now_s( CLOCK_MONOTONIC );
@@ -1088,7 +1098,7 @@ static int ndl_pump( void * arg ) {
             double err = now_media - ( anchor_media + ( wall - anchor_wall ) );                      /* audio ahead (+) or behind (-) the timeline */
             anchor_media += err * 0.01;                                                              /* slow follow, keeps the audio in sync over minutes */
         }
-        double due = anchor_wall + ( dts - anchor_media );
+        double due = anchor_wall + ( dts - anchor_media ) - NDL_LEAD;     /* hand the unit over a little ahead of its time: the TV shows it by its time stamp */
         double left = due - wall;
         if ( left > 0.002 ) {                                                                         /* far: sleep (the lock is free meanwhile) */
             int ms = ( int ) ( ( left - 0.0015 ) * 1000.0 );
@@ -1167,7 +1177,7 @@ static void vid_free( VIDEO * v ) {
     vtrace( "vid_free: thread joined" );
     audio_release( v );
     vtrace( "vid_free: audio released" );
-    for ( int i = 0; i < VQ_MAX; i++ ) free( v->vq[i].rgba );
+    for ( int i = 0; i < VQ_RING; i++ ) free( v->vq[i].rgba );
     free( v->abuf );
     free( v->rotbuf ); v->rotbuf = NULL;
     if ( v->sws ) sws_freeContext( v->sws );
@@ -1425,8 +1435,9 @@ static int64_t video_open_internal( const char * path, const char * headers ) {
 
     if ( ndl_codec ) {                                  /* LG webOS: the TV decodes in hardware and shows the picture behind the window */
         v->vrot = 0; v->w = v->vw; v->h = v->vh;
-        if ( ndl_open( ndl_codec, v->w, v->h ) < 0 ) { fprintf( stderr, "VIDEO_OPEN: the TV's video decoder is busy or cannot take this video (%s)\n", path ); goto fail; }
-        v->ndl = 1;
+        if ( ndl_open( ndl_codec, v->w, v->h, 0 ) < 0 ) { fprintf( stderr, "VIDEO_OPEN: the TV's video decoder is busy or cannot take this video (%s)\n", path ); goto fail; }
+        v->ndl = 1; v->ndl_codec = ndl_codec;
+        v->ndl_reopen = 1;                      /* the pipeline starts at the picture time of the first unit (a list may start at any time) */
         if ( ndl_codec == NDL_CODEC_H264 || ndl_codec == NDL_CODEC_HEVC ) {
             const AVBitStreamFilter * bf = av_bsf_get_by_name( ndl_codec == NDL_CODEC_HEVC ? "hevc_mp4toannexb" : "h264_mp4toannexb" );
             if ( bf && av_bsf_alloc( bf, &v->bsf ) >= 0 ) {
@@ -1436,7 +1447,7 @@ static int64_t video_open_internal( const char * path, const char * headers ) {
             }
             v->bsf_pkt = av_packet_alloc();
         }
-        v->vq_size = VQ_MAX; v->slot_bytes = 0;
+        v->vq_size = 48; v->slot_bytes = 0;      /* units are small: room for the hand-over lead and the reorder depth */
         goto after_video;
     }
 
@@ -1601,7 +1612,7 @@ after_video:
             v->gpu = 0;
             v->sws = sws_getContext( v->w, v->h, v->vctx->pix_fmt, v->w, v->h, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL );
             if ( !v->sws ) goto fail;
-            for ( int i = 0; i < VQ_MAX; i++ ) { free( v->vq[i].rgba ); v->vq[i].rgba = NULL; }
+            for ( int i = 0; i < VQ_RING; i++ ) { free( v->vq[i].rgba ); v->vq[i].rgba = NULL; }
             v->vq_size = ( int ) ( VQ_BUDGET / ( ( size_t ) v->w * v->h * 4 ) );
             if ( v->vq_size > VQ_MAX ) v->vq_size = VQ_MAX;
             if ( v->vq_size < 3 ) v->vq_size = 3;
@@ -1781,6 +1792,7 @@ int64_t libmod_video_play( INSTANCE * my, int64_t * params ) {
     vid_clock_freeze( v );
     v->loop = params[1] ? 1 : 0;
     v->paused = 0; v->playing = 1;
+    if ( v->ndl ) ndl_pause( 0 );
     if ( v->has_audio && !g_audio_owner ) { g_audio_owner = v; Mix_HookMusic( mix_hook, NULL ); }
     vid_clock_freeze( v );
     SDL_CondBroadcast( v->cond );
@@ -1793,6 +1805,7 @@ int64_t libmod_video_pause( INSTANCE * my, int64_t * params ) {
     SDL_LockMutex( v->mx );
     vid_clock_freeze( v );
     v->paused = params[1] ? 1 : 0;
+    if ( v->ndl ) ndl_pause( v->paused );
     vid_clock_freeze( v );
     SDL_CondBroadcast( v->cond );
     SDL_UnlockMutex( v->mx );

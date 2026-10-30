@@ -294,6 +294,8 @@ int main( int argc, char *argv[] ) {
             }
             fclose( ef );
         }
+        /* the remote's Back button: let it reach the program as a key (the system would send the app to the background first) */
+        setenv( "SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true", 0 );
         if ( argc < 2 || argv[ 1 ][ 0 ] == '{' ) {
             static char * wargv[ 3 ];
             wargv[ 0 ] = argv[ 0 ]; wargv[ 1 ] = ( char * ) "app.dcb"; wargv[ 2 ] = NULL;
