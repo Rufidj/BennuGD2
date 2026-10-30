@@ -2,7 +2,7 @@
 
 show_help() {
     echo "usage:"
-    echo "    $0 [windows|windows32|linux|linux32|switch|webos|macosx|ps3|ps5] [debug] [clean] [packages] [use_sdl2|use_sdl2_gpu] [verbose] [static] [one-job]"
+    echo "    $0 [windows|windows32|linux|linux32|switch|webos|rpi|macosx|ps3|ps5] [debug] [clean] [packages] [use_sdl2|use_sdl2_gpu] [verbose] [static] [one-job]"
     echo "    ps5: set PS5_TITLE_ID, PS5_TITLE_NAME, PS5_SCE_SYS (+ PS5_DCB, PS5_ASSETS, PS5_OUT) to also build the eboot and the title folder"
     exit 1
 }
@@ -246,6 +246,34 @@ build_target() {
                     -DSDLMIXER_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDLMIXER_LIBRARY=$WEBOS_SR/lib/libSDL2_mixer.so \
                     -DSDL_GPU_INCLUDE_DIR=${PWD}/vendor/sdl-gpu/include -DSDL_GPU_LIBRARY=${PWD}/vendor/sdl-gpu/build/arm-webos-linux-gnueabi/SDL_gpu/lib/libSDL2_gpu.a"
                 INCLUDE_DIRECTORIES="$WEBOS_SR/include/libndl-media;$WEBOS_SR/include/SDL2;$WEBOS_SR/include/freetype2;$WEBOS_SR/include"
+                export INCLUDE_DIRECTORIES
+                ;;
+
+            rpi|raspberry)
+                # Raspberry Pi (Linux ARM64: Pi 3, 4, 5, Zero 2 W con el sistema de 64 bits). Se compila desde un PC x86_64 dentro del contenedor
+                # docker/raspberry (Debian 11, compilador cruzado + librerias arm64), sin emulacion:
+                #   docker run --rm -u $(id -u):$(id -g) -v $PWD:/work bennugd2-rpi:bullseye ./build.sh rpi use_sdl2_gpu
+                TARGET=aarch64-linux-gnu
+                COMPILER=""
+                SDL2GPUDIR="../../vendor/sdl-gpu/build/$ENV{TARGET}"
+                STATIC_ENABLED=1                                   # modulos dentro de bgdi (un solo ejecutable que copiar)
+                EXCLUDE_FAKEDL_MODULES="libmod_3d libmod_video"     # sin 3D ni video por ahora (el FFmpeg de Debian 11 es demasiado viejo)
+                EXTRA_CFLAGS+=" -D__RPI__"
+                RPI_LIB=/usr/lib/aarch64-linux-gnu
+                RPI_GPU_DIR="${PWD}/vendor/sdl-gpu/build/aarch64-linux-gnu"
+                if [ ! -f "$RPI_GPU_DIR/SDL_gpu/lib/libSDL2_gpu.a" ]; then          # sdl-gpu para ARM64 con GLES2/3 (una sola vez)
+                    echo "### Building SDL_gpu for Raspberry Pi (GLES) ###"
+                    mkdir -p "$RPI_GPU_DIR" && ( cd "$RPI_GPU_DIR" && cmake ../.. -DCMAKE_TOOLCHAIN_FILE=${PWD%/vendor*}/cmake/Toolchains/rpi-aarch64.cmake \
+                        -DBUILD_SHARED=OFF -DBUILD_STATIC=ON -DBUILD_DEMOS=NO -DBUILD_TESTS=NO -DDISABLE_OPENGL=ON -DDISABLE_GLES_1=ON \
+                        -DSDL2_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_LIBRARY=$RPI_LIB/libSDL2.so -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+                        && make -j"$(nproc)" ) || exit 1
+                fi
+                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/rpi-aarch64.cmake -DBUILD_TARGET=interpreter -DRPI=ON -DSKIP_MODULES=libmod_3d;libmod_video \
+                    -DSDL2_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_LIBRARY=$RPI_LIB/libSDL2.so \
+                    -DSDL2_IMAGE_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_IMAGE_LIBRARY=$RPI_LIB/libSDL2_image.so \
+                    -DSDLMIXER_INCLUDE_DIR=/usr/include/SDL2 -DSDLMIXER_LIBRARY=$RPI_LIB/libSDL2_mixer.so \
+                    -DSDL_GPU_INCLUDE_DIR=${PWD}/vendor/sdl-gpu/include -DSDL_GPU_LIBRARY=$RPI_GPU_DIR/SDL_gpu/lib/libSDL2_gpu.a"
+                INCLUDE_DIRECTORIES="/usr/include/SDL2;/usr/include/freetype2;/usr/include/aarch64-linux-gnu;/usr/include"
                 export INCLUDE_DIRECTORIES
                 ;;
 

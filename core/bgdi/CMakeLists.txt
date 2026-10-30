@@ -46,6 +46,11 @@ if (LIBRARY_BUILD_TYPE STREQUAL "STATIC")
         set(OTHER_LIBS -lfreetype -lharfbuzz -lpng -lbz2 -lz -ljpeg -lwebp -lmpg123 -lmodplug -lopusfile -lopus -lvorbisfile -lvorbis -logg)
     endif()
 
+    if(RPI)
+        set(OTHER_LIBS -lGLESv2 -lEGL -ldl -lm -lpthread)
+        add_definitions(-D__RPI__)
+    endif()
+
     if(WEBOS)
         set(OTHER_LIBS -lGLESv2 -lEGL -ldl -lNDL_directmedia -Wl,--dynamic-list=${CMAKE_SOURCE_DIR}/core/bgdi/webos_dynlist.txt)
         add_definitions(-D__WEBOS__)
