@@ -17,3 +17,9 @@ RUN dpkg --add-architecture arm64 \
       libgles2-mesa-dev:arm64 libegl1-mesa-dev:arm64 zlib1g-dev:arm64 libfreetype6-dev:arm64 \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /work
+
+# Para el reproductor: FFmpeg 7.1 propio (el de Debian 11 es el 4.3, demasiado viejo) con https (OpenSSL estatico), mp3 (LAME) y bz2/lzma
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libssl-dev:arm64 libmp3lame-dev:arm64 libbz2-dev:arm64 liblzma-dev:arm64 xz-utils \
+ && rm -rf /var/lib/apt/lists/*

@@ -257,7 +257,14 @@ build_target() {
                 COMPILER=""
                 SDL2GPUDIR="../../vendor/sdl-gpu/build/$ENV{TARGET}"
                 STATIC_ENABLED=1                                   # modulos dentro de bgdi (un solo ejecutable que copiar)
-                EXCLUDE_FAKEDL_MODULES="libmod_3d libmod_video"     # sin 3D ni video por ahora (el FFmpeg de Debian 11 es demasiado viejo)
+                # video: con el FFmpeg 7.1 propio (vendor/rpi/ffmpeg/build_ff.sh); si no esta compilado, sin libmod_video. El 3D no va en ARM por ahora.
+                RPI_FF="${PWD}/vendor/rpi/ffmpeg/prefix"
+                if [ -f "$RPI_FF/lib/libavformat.a" ]; then
+                    EXCLUDE_FAKEDL_MODULES="libmod_3d"; RPI_SKIP="libmod_3d"
+                    RPI_FFCMAKE="-DFFMPEG_INCLUDE_DIRS=$RPI_FF/include -DFFMPEG_LIBRARIES=$RPI_FF/lib/libavformat.a;$RPI_FF/lib/libavcodec.a;$RPI_FF/lib/libswscale.a;$RPI_FF/lib/libswresample.a;$RPI_FF/lib/libavutil.a;-l:libssl.a;-l:libcrypto.a;-l:libmp3lame.a;-l:libbz2.a;-l:liblzma.a;-lz;-lm;-ldl;-lpthread"
+                else
+                    EXCLUDE_FAKEDL_MODULES="libmod_3d libmod_video"; RPI_SKIP="libmod_3d;libmod_video"; RPI_FFCMAKE=""
+                fi
                 EXTRA_CFLAGS+=" -D__RPI__"
                 RPI_LIB=/usr/lib/aarch64-linux-gnu
                 RPI_GPU_DIR="${PWD}/vendor/sdl-gpu/build/aarch64-linux-gnu"
@@ -268,12 +275,12 @@ build_target() {
                         -DSDL2_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_LIBRARY=$RPI_LIB/libSDL2.so -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
                         && make -j"$(nproc)" ) || exit 1
                 fi
-                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/rpi-aarch64.cmake -DBUILD_TARGET=interpreter -DRPI=ON -DSKIP_MODULES=libmod_3d;libmod_video \
+                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/rpi-aarch64.cmake -DBUILD_TARGET=interpreter -DRPI=ON -DSKIP_MODULES=$RPI_SKIP $RPI_FFCMAKE \
                     -DSDL2_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_LIBRARY=$RPI_LIB/libSDL2.so \
                     -DSDL2_IMAGE_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_IMAGE_LIBRARY=$RPI_LIB/libSDL2_image.so \
                     -DSDLMIXER_INCLUDE_DIR=/usr/include/SDL2 -DSDLMIXER_LIBRARY=$RPI_LIB/libSDL2_mixer.so \
                     -DSDL_GPU_INCLUDE_DIR=${PWD}/vendor/sdl-gpu/include -DSDL_GPU_LIBRARY=$RPI_GPU_DIR/SDL_gpu/lib/libSDL2_gpu.a"
-                INCLUDE_DIRECTORIES="/usr/include/SDL2;/usr/include/freetype2;/usr/include/aarch64-linux-gnu;/usr/include"
+                INCLUDE_DIRECTORIES="$RPI_FF/include;/usr/include/SDL2;/usr/include/freetype2;/usr/include/aarch64-linux-gnu;/usr/include"
                 export INCLUDE_DIRECTORIES
                 ;;
 
