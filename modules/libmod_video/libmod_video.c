@@ -92,6 +92,7 @@ static void switch_log_init( void ) {
 #include "upload.h"
 #include "dlna.h"
 #include "libmod_video_hwdec.h"
+#include "libmod_video_ndl.h"
 #include <time.h>
 #include <pthread.h>
 
@@ -105,6 +106,8 @@ static void switch_log_init( void ) {
 typedef struct {
     uint8_t * rgba;
     double    pts;                     /* seconds                               */
+    double    ndl_pts;                 /* NDL: presentation time (s); .pts above is the DECODE time the unit is handed over at */
+    size_t    size, cap;               /* NDL (LG webOS): rgba holds one access unit of 'size' bytes in a buffer of 'cap' */
 } VFRAME;
 
 #define MAX_SUBS     8                 /* embedded text subtitle tracks kept   */
@@ -142,6 +145,8 @@ typedef struct {
     int             fake_hw;                   /* PC test: NV12/P010 made with swscale              */
     int             hwpc;                      /* PC: FFmpeg's hardware decoder (VAAPI, D3D11VA...)  */
     int             hwkind;                    /* 0 software, 1 NVDEC (cuvid), 2 hwaccel de FFmpeg  */
+    SDL_Thread      * ndl_thr;                 /* LG webOS: hands the access units to the TV at their time (own thread: the program's frame loop is too coarse and jittery) */
+    int             ndl;                       /* LG webOS: the TV decodes and shows the picture on its own plane; the ring holds access units */
     AVBSFContext    * bsf;                     /* mp4 -> Annex B for the console decoder            */
     AVPacket        * bsf_pkt;
     int             hw_wait_key, hw_skip_rasl, hw_fail, hw_errors;
@@ -427,6 +432,7 @@ static const char * sub_lang( AVFormatContext * f, int stream, char * buf, size_
 /* ---- GPU yuv420p -> RGB -------------------------------------------------- */
 
 static int g_use_gpu = 1;                      /* VIDEO_USE_GPU                                 */
+static int g_use_plane = 1;                    /* VIDEO_USE_PLANE (LG webOS: the TV's one video plane; previews and logos give it up) */
 static int g_use_hw = 1;                       /* VIDEO_USE_HW (console decoder, PS5)            */
 static int g_pc_hw = 1;                        /* LIBMOD_VIDEO_PC_HW=0: en el PC, sin hardware  */
 static int g_fake_hw = 0;                      /* PC test: LIBMOD_VIDEO_FAKE_HW=1 (NV12/P010 via swscale) */
@@ -739,6 +745,31 @@ static void hw_feed( VIDEO * v, AVPacket * pkt ) {
     }
 }
 
+/* LG webOS: queue one access unit (the TV decodes it; nothing comes back) */
+static void ndl_queue( VIDEO * v, AVPacket * o ) {
+    /* the TV's decoder needs the units in decode order, as soon as they are due by DECODE time (B pictures come before the ones shown earlier) */
+    int64_t ts = o->dts != AV_NOPTS_VALUE ? o->dts : o->pts;
+    int64_t pp = o->pts != AV_NOPTS_VALUE ? o->pts : ts;
+    int slot = vq_reserve( v );
+    if ( slot < 0 ) return;
+    VFRAME * f = &v->vq[slot];
+    if ( f->cap < ( size_t ) o->size ) {
+        uint8_t * n = ( uint8_t * ) realloc( f->rgba, ( size_t ) o->size + 4096 );
+        if ( !n ) return;
+        f->rgba = n; f->cap = ( size_t ) o->size + 4096;
+    }
+    memcpy( f->rgba, o->data, o->size ); f->size = o->size;
+    f->ndl_pts = pp == AV_NOPTS_VALUE ? 0.0 : pp * v->vtb;
+    vq_commit( v, slot, ts == AV_NOPTS_VALUE ? 0.0 : ts * v->vtb );
+}
+
+static void ndl_feed( VIDEO * v, AVPacket * pkt ) {
+    if ( v->hw_wait_key && !( pkt->flags & AV_PKT_FLAG_KEY ) ) return;
+    if ( !v->bsf ) { ndl_queue( v, pkt ); return; }
+    if ( av_bsf_send_packet( v->bsf, pkt ) < 0 ) return;
+    while ( av_bsf_receive_packet( v->bsf, v->bsf_pkt ) >= 0 ) { ndl_queue( v, v->bsf_pkt ); av_packet_unref( v->bsf_pkt ); }
+}
+
 /* Gira el fotograma RGBA (w x h). Para 90 grados el resultado es h x w (h filas
    de w pixeles).
    rot: 1 = 90 a la derecha, 2 = 180, 3 = 90 a la izquierda */
@@ -919,7 +950,8 @@ static int decode_thread( void * arg ) {
             int64_t ts = ( int64_t ) ( to * AV_TIME_BASE );
             avformat_seek_file( v->fmt, -1, INT64_MIN, ts, ts, 0 );
             if ( v->hw && !v->hw_fail ) { hwdec_reset( v->hw ); if ( v->bsf ) av_bsf_flush( v->bsf ); v->hw_skip_rasl = 1; }
-            if ( v->vctx ) avcodec_flush_buffers( v->vctx );
+            if ( v->ndl ) { SDL_LockMutex( v->mx ); ndl_flush(); SDL_UnlockMutex( v->mx ); if ( v->bsf ) av_bsf_flush( v->bsf ); }
+            if ( v->vctx && !v->ndl ) avcodec_flush_buffers( v->vctx );
             if ( v->actx ) avcodec_flush_buffers( v->actx );
             SDL_LockMutex( v->mx );
             vq_clear( v );
@@ -952,7 +984,7 @@ static int decode_thread( void * arg ) {
         if ( r < 0 ) {
             /* flush decoders, then end / loop */
             if ( v->hw && !v->hw_fail ) { hwdec_flush( v->hw, hw_picture, v ); hwdec_reset( v->hw ); if ( v->bsf ) av_bsf_flush( v->bsf ); v->hw_skip_rasl = 1; }
-            else if ( v->vctx ) { avcodec_send_packet( v->vctx, NULL ); drain_decoder( v, v->vctx, 1 ); avcodec_flush_buffers( v->vctx ); }
+            else if ( v->vctx && !v->ndl ) { avcodec_send_packet( v->vctx, NULL ); drain_decoder( v, v->vctx, 1 ); avcodec_flush_buffers( v->vctx ); }
             if ( v->actx ) { avcodec_send_packet( v->actx, NULL ); drain_decoder( v, v->actx, 0 ); avcodec_flush_buffers( v->actx ); }
             SDL_LockMutex( v->mx );
             if ( v->loop && v->playing ) { v->seek_req = 1; v->seek_to = 0; }
@@ -960,7 +992,9 @@ static int decode_thread( void * arg ) {
             SDL_UnlockMutex( v->mx );
             continue;
         }
-        if ( pkt->stream_index == v->vstream && v->hw && !v->hw_fail ) {
+        if ( pkt->stream_index == v->vstream && v->ndl ) {
+            ndl_feed( v, pkt );
+        } else if ( pkt->stream_index == v->vstream && v->hw && !v->hw_fail ) {
             hw_feed( v, pkt );
         } else if ( pkt->stream_index == v->vstream && v->vctx ) {
             if ( avcodec_send_packet( v->vctx, pkt ) >= 0 ) drain_decoder( v, v->vctx, 1 );
@@ -984,6 +1018,7 @@ static int decode_thread( void * arg ) {
 static void vid_upload_slot( VIDEO * v, int slot ) {
     v->shown_count++;
     if ( v->shown_count == 2 ) vtrace( "second picture shown %u ms after open", SDL_GetTicks() - g_open_t0 );
+    if ( v->ndl ) return;                               /* the TV shows the picture itself */
     if ( !v->graph || !v->graph->tex ) return;
     if ( v->gpu ) yuv_render( v, v->vq[slot].rgba );
     else GPU_UpdateImageBytes( v->graph->tex, NULL, v->vq[slot].rgba, v->w * 4 );
@@ -1004,7 +1039,7 @@ static void vid_tick( VIDEO * v ) {
     }
     if ( v->playing && !v->paused ) {
         /* drop frames that are already late, keep the newest due one */
-        while ( v->vq_n > 0 && v->vq[v->vq_r].pts <= now + 0.004 ) {
+        while ( !v->ndl && v->vq_n > 0 && v->vq[v->vq_r].pts <= now + 0.004 ) {
             pick = v->vq_r;
             v->vq_r = ( v->vq_r + 1 ) % v->vq_size; v->vq_n--;
             if ( v->vq_n == 0 ) break;
@@ -1017,6 +1052,32 @@ static void vid_tick( VIDEO * v ) {
         }
     }
     SDL_UnlockMutex( v->mx );
+}
+
+/* LG webOS: the access units go to the TV from this thread, each at its decode time by the audio clock (not from the program's frame loop, ~30 fps
+   and irregular: a unit due 41 ms after the last left after 33 or 66 ms, which looked like judder) */
+static int ndl_pump( void * arg ) {
+    VIDEO * v = ( VIDEO * ) arg;
+    SDL_LockMutex( v->mx );
+    while ( !v->quit ) {
+        int wait_ms = 10;
+        if ( v->playing && !v->paused && v->vq_n > 0 ) {
+            double now = vid_clock( v ) - v->av_off_ms / 1000.0;
+            double due = v->vq[v->vq_r].pts - now;
+            if ( due <= 0.001 ) {
+                VFRAME * f = &v->vq[v->vq_r];
+                ndl_submit( f->rgba, f->size, ( int64_t ) ( f->ndl_pts * 1000000.0 ) );
+                v->vq_r = ( v->vq_r + 1 ) % v->vq_size; v->vq_n--;
+                SDL_CondSignal( v->cond );
+                continue;
+            }
+            wait_ms = due < 0.010 ? ( int ) ( due * 1000.0 ) : 10;
+            if ( wait_ms < 1 ) wait_ms = 1;
+        }
+        SDL_CondWaitTimeout( v->cond, v->mx, wait_ms );
+    }
+    SDL_UnlockMutex( v->mx );
+    return 0;
 }
 
 static int obj_info( void * what, REGION * clip, int64_t * key, int64_t * ready ) {
@@ -1066,6 +1127,11 @@ static void vid_free( VIDEO * v ) {
         SDL_WaitThread( v->thr, NULL );
         v->thr = NULL;
     }
+    if ( v->ndl_thr ) {
+        SDL_LockMutex( v->mx ); v->quit = 1; SDL_CondBroadcast( v->cond ); SDL_UnlockMutex( v->mx );
+        SDL_WaitThread( v->ndl_thr, NULL );
+        v->ndl_thr = NULL;
+    }
     vtrace( "vid_free: thread joined" );
     audio_release( v );
     vtrace( "vid_free: audio released" );
@@ -1075,6 +1141,7 @@ static void vid_free( VIDEO * v ) {
     if ( v->sws ) sws_freeContext( v->sws );
     if ( v->sws_fake ) sws_freeContext( v->sws_fake );
     free( v->fk_y ); free( v->fk_uv );
+    if ( v->ndl ) { ndl_close(); v->ndl = 0; }
     vtrace( "vid_free: before hwdec_close" );
     if ( v->hw ) { hwdec_close( v->hw ); SDL_Delay( 120 ); }   /* let the console release the decoder before another one is created */
     vtrace( "vid_free: after hwdec_close" );
@@ -1244,7 +1311,7 @@ static int64_t video_open_internal( const char * path, const char * headers ) {
         if ( headers && headers[0] ) av_dict_set( &nopts, "headers", headers, 0 );   /* cuenta de una lista (Authorization, Cookie...) */
         int orc = avformat_open_input( &v->fmt, path, NULL, &nopts );
         av_dict_free( &nopts );
-        if ( orc < 0 ) { fprintf( stderr, "VIDEO_OPEN: cannot open %s\n", path ); goto fail; }
+        if ( orc < 0 ) { char eb[ 128 ]; av_strerror( orc, eb, sizeof( eb ) ); fprintf( stderr, "VIDEO_OPEN: cannot open %s (%s)\n", path, eb ); goto fail; }
     }
     vtrace( "video_open: input opened" );
     if ( avformat_find_stream_info( v->fmt, NULL ) < 0 ) { fprintf( stderr, "VIDEO_OPEN: no stream info in %s\n", path ); goto fail; }
@@ -1274,7 +1341,20 @@ static int64_t video_open_internal( const char * path, const char * headers ) {
         goto after_video;
     }
     vtrace( "video_open: best streams v=%d a=%d, opening video codec", v->vstream, v->astream );
-    v->vctx = open_codec( v->fmt, v->vstream );
+    int ndl_codec = 0;
+    {
+        AVStream * vs = v->fmt->streams[v->vstream];
+        if ( g_use_plane && ndl_available() && !( vs->disposition & AV_DISPOSITION_ATTACHED_PIC ) ) {
+            enum AVCodecID id = vs->codecpar->codec_id;
+            ndl_codec = id == AV_CODEC_ID_H264 ? NDL_CODEC_H264 : id == AV_CODEC_ID_HEVC ? NDL_CODEC_HEVC
+                      : id == AV_CODEC_ID_VP9 ? NDL_CODEC_VP9 : id == AV_CODEC_ID_AV1 ? NDL_CODEC_AV1 : 0;
+        }
+    }
+    if ( ndl_codec ) {                                  /* LG webOS: no decoder here; the context only carries the stream's parameters */
+        v->vctx = avcodec_alloc_context3( NULL );
+        if ( v->vctx && avcodec_parameters_to_context( v->vctx, v->fmt->streams[v->vstream]->codecpar ) < 0 ) avcodec_free_context( &v->vctx );
+        if ( v->vctx && v->vctx->pix_fmt == AV_PIX_FMT_NONE ) v->vctx->pix_fmt = AV_PIX_FMT_YUV420P;
+    } else v->vctx = open_codec( v->fmt, v->vstream );
     vtrace( "video_open: video codec opened (%p)", ( void * ) v->vctx );
     if ( !v->vctx ) { fprintf( stderr, "VIDEO_OPEN: no decoder for the video in %s\n", path ); goto fail; }
     if ( v->vctx->pix_fmt == AV_PIX_FMT_NONE || v->vctx->width <= 0 ) { fprintf( stderr, "VIDEO_OPEN: no picture format in %s (no video data found while probing)\n", path ); goto fail; }
@@ -1310,6 +1390,23 @@ static int64_t video_open_internal( const char * path, const char * headers ) {
     v->vtb = av_q2d( v->fmt->streams[v->vstream]->time_base );
     { int64_t st = v->fmt->streams[v->vstream]->start_time; v->vstart = st != AV_NOPTS_VALUE ? st * v->vtb : 0; if ( v->vstart < 0 ) v->vstart = 0; v->clk_base = v->vstart; v->clk_a = v->vstart; v->clk_a_t0 = SDL_GetTicks(); }
     v->duration = v->fmt->duration > 0 ? v->fmt->duration / ( double ) AV_TIME_BASE : 0;
+
+    if ( ndl_codec ) {                                  /* LG webOS: the TV decodes in hardware and shows the picture behind the window */
+        v->vrot = 0; v->w = v->vw; v->h = v->vh;
+        if ( ndl_open( ndl_codec, v->w, v->h ) < 0 ) { fprintf( stderr, "VIDEO_OPEN: the TV's video decoder is busy or cannot take this video (%s)\n", path ); goto fail; }
+        v->ndl = 1;
+        if ( ndl_codec == NDL_CODEC_H264 || ndl_codec == NDL_CODEC_HEVC ) {
+            const AVBitStreamFilter * bf = av_bsf_get_by_name( ndl_codec == NDL_CODEC_HEVC ? "hevc_mp4toannexb" : "h264_mp4toannexb" );
+            if ( bf && av_bsf_alloc( bf, &v->bsf ) >= 0 ) {
+                avcodec_parameters_copy( v->bsf->par_in, v->fmt->streams[v->vstream]->codecpar );
+                v->bsf->time_base_in = v->fmt->streams[v->vstream]->time_base;
+                if ( av_bsf_init( v->bsf ) < 0 ) av_bsf_free( &v->bsf );
+            }
+            v->bsf_pkt = av_packet_alloc();
+        }
+        v->vq_size = VQ_MAX; v->slot_bytes = 0;
+        goto after_video;
+    }
 
     /* colour conversion on the GPU: 8-bit 4:2:0 from libavcodec, or NV12 / 16-bit NV12 from the console's decoder */
     {
@@ -1502,6 +1599,7 @@ after_video:
     v->thr = SDL_CreateThread( decode_thread, "video", v );
 #endif
     if ( !v->thr ) goto fail;
+    if ( v->ndl ) { v->ndl_thr = SDL_CreateThread( ndl_pump, "ndl", v ); if ( !v->ndl_thr ) goto fail; }
 
     return h;
 
@@ -1534,6 +1632,7 @@ int64_t libmod_video_use_gpu( INSTANCE * my, int64_t * params ) { g_use_gpu = pa
 /* VIDEO_FRAMES(handle): pictures shown so far (late ones are dropped to keep the clock) */
 int64_t libmod_video_frames( INSTANCE * my, int64_t * params ) { VIDEO * v = vid_get( params[0] ); return v ? v->shown_count : 0; }
 /* VIDEO_USE_HW(enable): console video decoder (PS5) for videos opened afterwards (default 1) */
+int64_t libmod_video_use_plane( INSTANCE * my, int64_t * params ) { g_use_plane = params[0] ? 1 : 0; return g_use_plane; }
 int64_t libmod_video_use_hw( INSTANCE * my, int64_t * params ) { g_use_hw = params[0] ? 1 : 0; return g_use_hw; }
 /* VIDEO_HW(handle): 1 if that video is decoded by the console's decoder block */
 int64_t libmod_video_hw( INSTANCE * my, int64_t * params ) { VIDEO * v = vid_get( params[0] ); return v ? ( v->hw ? 1 : ( v->fake_hw ? 2 : 0 ) ) : 0; }

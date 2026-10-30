@@ -49,6 +49,7 @@ int SDL_JoystickSetLED(SDL_Joystick *joystick, Uint8 red, Uint8 green, Uint8 blu
 #include <stdlib.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <execinfo.h>
 
 static void webos_crash(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *uc = (ucontext_t *)ctx;
@@ -59,6 +60,14 @@ static void webos_crash(int sig, siginfo_t *si, void *ctx) {
     _exit(128 + sig);
 }
 
+static void webos_atexit(void) {
+    void * bt[24];
+    int n = backtrace( bt, 24 );
+    fprintf( stderr, "EXIT llamado; pila:\n" );
+    backtrace_symbols_fd( bt, n, 2 );
+    fflush( stderr );
+}
+
 __attribute__((constructor)) static void webos_crash_init(void) {
     struct sigaction sa;
     if (!getenv("BGD_CRASHLOG")) return;
@@ -67,5 +76,6 @@ __attribute__((constructor)) static void webos_crash_init(void) {
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGSEGV, &sa, NULL);
+    atexit(webos_atexit);
 }
 #endif

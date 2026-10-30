@@ -273,6 +273,35 @@ int main( int argc, char *argv[] ) {
     chdir("romfs:/");
 #endif
 
+#ifdef __WEBOS__
+    /* LG webOS: the TV's media library (NDL) kills any process whose executable is not the main declared in the app's appinfo.json,
+       so bgdi itself is the app's main: it works in its own folder, drops the launch parameters the TV puts in argv (a JSON text)
+       and runs app.dcb. bgd.env (optional, KEY=VALUE lines) sets diagnostic variables; BGD_LOG=<file> sends stdout/stderr there. */
+    {
+        char exe[ 4096 ];
+        ssize_t n = readlink( "/proc/self/exe", exe, sizeof( exe ) - 1 );
+        if ( n > 0 ) { char * sl; exe[ n ] = 0; sl = strrchr( exe, '/' ); if ( sl ) { *sl = 0; chdir( exe ); } }
+        FILE * ef = fopen( "bgd.env", "r" );
+        if ( ef ) {
+            char ln[ 512 ];
+            while ( fgets( ln, sizeof( ln ), ef ) ) {
+                char * eq = strchr( ln, '=' ), * nl = strpbrk( ln, "\r\n" );
+                if ( nl ) *nl = 0;
+                if ( !eq ) continue;
+                *eq = 0;
+                if ( !strcmp( ln, "BGD_LOG" ) ) { freopen( eq + 1, "w", stdout ); freopen( eq + 1, "a", stderr ); }
+                else setenv( ln, eq + 1, 1 );
+            }
+            fclose( ef );
+        }
+        if ( argc < 2 || argv[ 1 ][ 0 ] == '{' ) {
+            static char * wargv[ 3 ];
+            wargv[ 0 ] = argv[ 0 ]; wargv[ 1 ] = ( char * ) "app.dcb"; wargv[ 2 ] = NULL;
+            argv = wargv; argc = 2;
+        }
+    }
+#endif
+
     char * filename = NULL, dcbname[ __MAX_PATH ];
     int i, j, ret = -1;
     file * fp = NULL;

@@ -245,7 +245,7 @@ build_target() {
                     -DSDL2_IMAGE_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDL2_IMAGE_LIBRARY=$WEBOS_SR/lib/libSDL2_image.so \
                     -DSDLMIXER_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDLMIXER_LIBRARY=$WEBOS_SR/lib/libSDL2_mixer.so \
                     -DSDL_GPU_INCLUDE_DIR=${PWD}/vendor/sdl-gpu/include -DSDL_GPU_LIBRARY=${PWD}/vendor/sdl-gpu/build/arm-webos-linux-gnueabi/SDL_gpu/lib/libSDL2_gpu.a"
-                INCLUDE_DIRECTORIES="$WEBOS_SR/include/SDL2;$WEBOS_SR/include/freetype2;$WEBOS_SR/include"
+                INCLUDE_DIRECTORIES="$WEBOS_SR/include/libndl-media;$WEBOS_SR/include/SDL2;$WEBOS_SR/include/freetype2;$WEBOS_SR/include"
                 export INCLUDE_DIRECTORIES
                 ;;
 

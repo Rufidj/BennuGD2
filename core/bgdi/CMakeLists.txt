@@ -47,7 +47,7 @@ if (LIBRARY_BUILD_TYPE STREQUAL "STATIC")
     endif()
 
     if(WEBOS)
-        set(OTHER_LIBS -lGLESv2 -lEGL -ldl)
+        set(OTHER_LIBS -lGLESv2 -lEGL -ldl -lNDL_directmedia)
         add_definitions(-D__WEBOS__)
     endif()
 

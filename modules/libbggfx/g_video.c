@@ -351,6 +351,9 @@ int gr_set_mode( int width, int height, int flags ) {
         GPU_SetPreInitFlags( GPU_flags );
 */
         if ( getenv( "BGD_GPULOG" ) ) GPU_SetDebugLevel( GPU_DEBUG_LEVEL_MAX );   /* errores de sdl-gpu (framebuffers, shaders...) por stderr */
+#ifdef __WEBOS__
+        SDL_GL_SetAttribute( SDL_GL_ALPHA_SIZE, 8 );   /* the TV shows its hardware video plane through the window where it is transparent */
+#endif
         GVID_DBG("before GPU_Init");
         gRenderer = GPU_Init( renderer_width, renderer_height, sdl_flags | SDL_WINDOW_OPENGL );
         GVID_DBG("after GPU_Init");
