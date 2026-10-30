@@ -361,7 +361,16 @@ void gr_draw_frame() {
             }
         }
     }
-    GPU_Flip( gRenderer );
+    {   /* diagnostico (BGD_NDLLOG): fotogramas por segundo presentados; BGD_FLIPDIV=N presenta solo 1 de cada N (experimento: el video de la tele y la ventana) */
+        static int fdiv = -1, fcount = 0, fnum = 0; static Uint32 ft0 = 0;
+        if ( fdiv < 0 ) { const char * e = getenv( "BGD_FLIPDIV" ); fdiv = e ? atoi( e ) : 1; if ( fdiv < 1 ) fdiv = 1; }
+        if ( getenv( "BGD_NDLLOG" ) ) {
+            Uint32 n = SDL_GetTicks(); fcount++;
+            if ( !ft0 ) ft0 = n;
+            if ( n - ft0 >= 2000 ) { fprintf( stderr, "FPS presentados: %.1f (div %d)\n", fcount * 1000.0 / ( n - ft0 ), fdiv ); fflush( stderr ); fcount = 0; ft0 = n; }
+        }
+        if ( ++fnum % fdiv == 0 ) GPU_Flip( gRenderer );
+    }
 #endif
     GPROF("flip");
     gp_report();

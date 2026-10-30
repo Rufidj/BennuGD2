@@ -47,7 +47,7 @@ if (LIBRARY_BUILD_TYPE STREQUAL "STATIC")
     endif()
 
     if(WEBOS)
-        set(OTHER_LIBS -lGLESv2 -lEGL -ldl -lNDL_directmedia)
+        set(OTHER_LIBS -lGLESv2 -lEGL -ldl -lNDL_directmedia -Wl,--dynamic-list=${CMAKE_SOURCE_DIR}/core/bgdi/webos_dynlist.txt)
         add_definitions(-D__WEBOS__)
     endif()
 

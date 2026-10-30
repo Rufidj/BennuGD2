@@ -145,6 +145,7 @@ typedef struct {
     int             fake_hw;                   /* PC test: NV12/P010 made with swscale              */
     int             hwpc;                      /* PC: FFmpeg's hardware decoder (VAAPI, D3D11VA...)  */
     int             hwkind;                    /* 0 software, 1 NVDEC (cuvid), 2 hwaccel de FFmpeg  */
+    int             a_under;                   /* mixer callbacks that found the audio ring short (diagnostic) */
     SDL_Thread      * ndl_thr;                 /* LG webOS: hands the access units to the TV at their time (own thread: the program's frame loop is too coarse and jittery) */
     int             ndl;                       /* LG webOS: the TV decodes and shows the picture on its own plane; the ring holds access units */
     AVBSFContext    * bsf;                     /* mp4 -> Annex B for the console decoder            */
@@ -312,6 +313,7 @@ static void mix_hook( void * udata, Uint8 * stream, int len ) {
     SDL_LockMutex( v->mx );
     if ( v->playing && !v->paused ) {
         size_t n = ( size_t ) len < v->an ? ( size_t ) len : v->an;
+        if ( n < ( size_t ) len ) v->a_under++;
         size_t first = v->acap - v->ar; if ( first > n ) first = n;
         memcpy( stream, v->abuf + v->ar, first );
         if ( n > first ) memcpy( stream + first, v->abuf, n - first );
@@ -749,7 +751,9 @@ static void hw_feed( VIDEO * v, AVPacket * pkt ) {
 static void ndl_queue( VIDEO * v, AVPacket * o ) {
     /* the TV's decoder needs the units in decode order, as soon as they are due by DECODE time (B pictures come before the ones shown earlier) */
     int64_t ts = o->dts != AV_NOPTS_VALUE ? o->dts : o->pts;
-    int64_t pp = o->pts != AV_NOPTS_VALUE ? o->pts : ts;
+    /* the TV's render queue gets the DECODE time as the picture time too: units go in decode order, and a presentation time that goes back
+       (B pictures) seems to confuse its queue (jumpy pictures); the ES player presents on arrival anyway, so the time is only bookkeeping */
+    int64_t pp = ts;
     int slot = vq_reserve( v );
     if ( slot < 0 ) return;
     VFRAME * f = &v->vq[slot];
@@ -1057,24 +1061,52 @@ static void vid_tick( VIDEO * v ) {
 /* LG webOS: the access units go to the TV from this thread, each at its decode time by the audio clock (not from the program's frame loop, ~30 fps
    and irregular: a unit due 41 ms after the last left after 33 or 66 ms, which looked like judder) */
 static int ndl_pump( void * arg ) {
+    /* The TV shows each unit at the first refresh after it arrives (FREERUN_IGNORE_SYNC), so ANY jitter in the hand-over (a few ms) turns into a
+       picture shown one refresh late: the hand-over times must be very regular. The units are therefore put on a timeline of their own (wall clock
+       anchored to the first unit, advancing by the stream's decode times), which only follows the audio clock slowly, and the last milliseconds
+       before each unit are waited for actively. */
     VIDEO * v = ( VIDEO * ) arg;
+    double anchor_wall = 0, anchor_media = 0;
+    int have = 0;
+    Uint32 rep_t = SDL_GetTicks();
     SDL_LockMutex( v->mx );
     while ( !v->quit ) {
-        int wait_ms = 10;
-        if ( v->playing && !v->paused && v->vq_n > 0 ) {
-            double now = vid_clock( v ) - v->av_off_ms / 1000.0;
-            double due = v->vq[v->vq_r].pts - now;
-            if ( due <= 0.001 ) {
-                VFRAME * f = &v->vq[v->vq_r];
-                ndl_submit( f->rgba, f->size, ( int64_t ) ( f->ndl_pts * 1000000.0 ) );
-                v->vq_r = ( v->vq_r + 1 ) % v->vq_size; v->vq_n--;
-                SDL_CondSignal( v->cond );
-                continue;
-            }
-            wait_ms = due < 0.010 ? ( int ) ( due * 1000.0 ) : 10;
-            if ( wait_ms < 1 ) wait_ms = 1;
+        if ( getenv( "BGD_NDLLOG" ) && SDL_GetTicks() - rep_t >= 2000 ) {
+            rep_t = SDL_GetTicks();
+            fprintf( stderr, "NDL: estado: unidades en cola %d/%d, audio en cola %.0f ms, cortes de audio %d, reproduciendo %d\n", v->vq_n, v->vq_size,
+                     v->a_rate > 0 ? 1000.0 * v->an / ( double ) ( v->a_rate * v->a_ch * v->a_bps ) : 0.0, v->a_under, v->playing && !v->paused );
+            fflush( stderr );
         }
-        SDL_CondWaitTimeout( v->cond, v->mx, wait_ms );
+        if ( !( v->playing && !v->paused && v->vq_n > 0 ) ) { have = 0; SDL_CondWaitTimeout( v->cond, v->mx, 10 ); continue; }
+
+        double dts = v->vq[v->vq_r].pts;
+        double now_media = vid_clock( v ) - v->av_off_ms / 1000.0;
+        double wall = now_s( CLOCK_MONOTONIC );
+        if ( !have || fabs( ( anchor_media + ( wall - anchor_wall ) ) - now_media ) > 0.15 ) {     /* start, pause, seek or a jump: anchor again */
+            anchor_media = now_media; anchor_wall = wall; have = 1;
+        } else {
+            double err = now_media - ( anchor_media + ( wall - anchor_wall ) );                      /* audio ahead (+) or behind (-) the timeline */
+            anchor_media += err * 0.01;                                                              /* slow follow, keeps the audio in sync over minutes */
+        }
+        double due = anchor_wall + ( dts - anchor_media );
+        double left = due - wall;
+        if ( left > 0.002 ) {                                                                         /* far: sleep (the lock is free meanwhile) */
+            int ms = ( int ) ( ( left - 0.0015 ) * 1000.0 );
+            if ( ms < 1 ) ms = 1;
+            if ( ms > 10 ) ms = 10;
+            SDL_CondWaitTimeout( v->cond, v->mx, ms );
+            continue;
+        }
+        if ( left > 0 ) {                                                                             /* near: wait actively, without the lock */
+            SDL_UnlockMutex( v->mx );
+            while ( now_s( CLOCK_MONOTONIC ) < due ) { struct timespec ts = { 0, 50000 }; nanosleep( &ts, NULL ); }
+            SDL_LockMutex( v->mx );
+            if ( v->quit || v->seek_req || !( v->playing && !v->paused && v->vq_n > 0 ) ) continue;
+        }
+        VFRAME * f = &v->vq[v->vq_r];
+        ndl_submit( f->rgba, f->size, ( int64_t ) ( f->ndl_pts * 1000000.0 ) );
+        v->vq_r = ( v->vq_r + 1 ) % v->vq_size; v->vq_n--;
+        SDL_CondSignal( v->cond );
     }
     SDL_UnlockMutex( v->mx );
     return 0;
