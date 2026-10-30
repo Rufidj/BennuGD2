@@ -233,10 +233,14 @@ build_target() {
                 SDL2GPUDIR="../../vendor/sdl-gpu/build/$ENV{TARGET}"
                 STATIC_ENABLED=1 # modules linked into bgdi, SDL2 etc. stay dynamic (the TV ships them)
                 EXTRA_CFLAGS+=" -D__WEBOS__"
-                EXCLUDE_FAKEDL_MODULES="libmod_3d libmod_video"   # libmod_video needs an FFmpeg for webOS (own build, not yet)
+                EXCLUDE_FAKEDL_MODULES="libmod_3d"   # no 3D on the TV build
                 WEBOS_SDK="${WEBOS_SDK:?set WEBOS_SDK to the arm-webos-linux-gnueabi_sdk-buildroot folder}"
                 WEBOS_SR="$WEBOS_SDK/arm-webos-linux-gnueabi/sysroot/usr"
-                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=$WEBOS_SDK/share/buildroot/toolchainfile.cmake -DBUILD_TARGET=interpreter -DWEBOS=ON -DSKIP_MODULES=libmod_3d;libmod_video \
+                # FFmpeg without video decoders (the TV decodes video in hardware): vendor/webos/ffmpeg/build_ff.sh
+                FF_PRE="${PWD}/vendor/webos/ffmpeg/prefix"
+                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=$WEBOS_SDK/share/buildroot/toolchainfile.cmake -DBUILD_TARGET=interpreter -DWEBOS=ON -DSKIP_MODULES=libmod_3d \
+                    -DFFMPEG_INCLUDE_DIRS=$FF_PRE/include \
+                    -DFFMPEG_LIBRARIES=$FF_PRE/lib/libavformat.a;$FF_PRE/lib/libavcodec.a;$FF_PRE/lib/libswscale.a;$FF_PRE/lib/libswresample.a;$FF_PRE/lib/libavutil.a;$WEBOS_SR/lib/libssl.a;$WEBOS_SR/lib/libcrypto.a;$WEBOS_SR/lib/libbz2.a;$WEBOS_SR/lib/libz.so \
                     -DSDL2_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDL2_LIBRARY=$WEBOS_SR/lib/libSDL2.so \
                     -DSDL2_IMAGE_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDL2_IMAGE_LIBRARY=$WEBOS_SR/lib/libSDL2_image.so \
                     -DSDLMIXER_INCLUDE_DIR=$WEBOS_SR/include/SDL2 -DSDLMIXER_LIBRARY=$WEBOS_SR/lib/libSDL2_mixer.so \
