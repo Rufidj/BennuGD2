@@ -213,6 +213,15 @@ void gr_set_caption( char * title ) {
 #define GVID_DBG(msg)
 #endif
 
+/* On a desktop the full screen is the desktop's own resolution (the program is scaled to it): the video mode of the screen is not changed,
+   which would leave the other windows and the panel at another size. The consoles and the TV keep the plain full screen. */
+#if !defined(__WEBOS__) && !defined(__PROSPERO__) && !defined(__ANDROID__) && !defined(PS3_PPU) && !defined(__SWITCH__)
+#define BGD_FS_FLAG SDL_WINDOW_FULLSCREEN_DESKTOP
+#define BGD_FS_DESKTOP GPU_TRUE
+#else
+#define BGD_FS_FLAG SDL_WINDOW_FULLSCREEN
+#define BGD_FS_DESKTOP GPU_FALSE
+#endif
 extern int gfx_dev_cfg( const char *key, int def );
 int gr_set_mode( int width, int height, int flags ) {
     char * e;
@@ -299,7 +308,7 @@ int gr_set_mode( int width, int height, int flags ) {
         int sdl_flags = SDL_WINDOW_SHOWN;
         if ( frameless ) sdl_flags |= SDL_WINDOW_BORDERLESS;
         if ( resizable ) sdl_flags |= SDL_WINDOW_RESIZABLE;
-        if ( fullscreen ) sdl_flags |= SDL_WINDOW_FULLSCREEN;
+        if ( fullscreen ) sdl_flags |= BGD_FS_FLAG;
         if ( grab_input ) sdl_flags |= SDL_WINDOW_INPUT_GRABBED;
   #ifdef PS3_PPU
         gWindow = SDL_CreateWindow( apptitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, renderer_width, renderer_height, sdl_flags );
@@ -311,7 +320,7 @@ int gr_set_mode( int width, int height, int flags ) {
 
         if( gWindow == NULL ) return -1;
     } else {
-        SDL_SetWindowFullscreen( gWindow, fullscreen  ? SDL_WINDOW_FULLSCREEN : 0 );
+        SDL_SetWindowFullscreen( gWindow, fullscreen  ? BGD_FS_FLAG : 0 );
         SDL_SetWindowBordered( gWindow, frameless ? SDL_FALSE : SDL_TRUE );
         SDL_SetWindowResizable( gWindow, resizable ? SDL_TRUE : SDL_FALSE );
         SDL_SetWindowGrab( gWindow, grab_input ? SDL_TRUE : SDL_FALSE );
@@ -362,7 +371,7 @@ int gr_set_mode( int width, int height, int flags ) {
         int sdl_flags = SDL_WINDOW_SHOWN;
         if ( frameless ) sdl_flags |= SDL_WINDOW_BORDERLESS;
         if ( resizable ) sdl_flags |= SDL_WINDOW_RESIZABLE;
-        if ( fullscreen ) sdl_flags |= SDL_WINDOW_FULLSCREEN;
+        if ( fullscreen ) sdl_flags |= BGD_FS_FLAG;
         if ( grab_input ) sdl_flags |= SDL_WINDOW_INPUT_GRABBED;
 /*
         GPU_InitFlagEnum GPU_flags = GPU_GetPreInitFlags() & ~( GPU_INIT_ENABLE_VSYNC | GPU_INIT_DISABLE_VSYNC );
@@ -395,7 +404,7 @@ int gr_set_mode( int width, int height, int flags ) {
 #endif
         if ( /* !fullscreen && GPU_GetFullscreen() */ fullscreen_last != fullscreen ) GPU_SetWindowResolution( 1, 1 ); // Force Update when go to window mode (dirty fix)
 
-        GPU_SetFullscreen( fullscreen ? GPU_TRUE : GPU_FALSE, GPU_FALSE );
+        GPU_SetFullscreen( fullscreen ? GPU_TRUE : GPU_FALSE, BGD_FS_DESKTOP );
         GPU_SetWindowResolution( renderer_width, renderer_height );
 
         GPU_SetViewport( gRenderer, GPU_MakeRect(0, 0, renderer_width, renderer_height) );
