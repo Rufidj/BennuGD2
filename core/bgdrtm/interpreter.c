@@ -44,7 +44,7 @@
 
 /* Las variables del programa no estan alineadas a su tamano (el compilador las empaqueta). Solo en LG webOS (ARM de 32 bits,
    "Bus error" al leer/escribir un double/int64 en una direccion impar) se usan tipos de alineacion 1; en el resto, los normales */
-#ifdef __WEBOS__
+#if defined(__WEBOS__) || defined(__arm__)
 #define BGD_UA __attribute__((aligned(1)))
 #else
 #define BGD_UA

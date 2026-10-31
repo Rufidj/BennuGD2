@@ -2,7 +2,7 @@
 
 show_help() {
     echo "usage:"
-    echo "    $0 [windows|windows32|linux|linux32|switch|webos|rpi|macosx|ps3|ps5] [debug] [clean] [packages] [use_sdl2|use_sdl2_gpu] [verbose] [static] [one-job]"
+    echo "    $0 [windows|windows32|linux|linux32|switch|webos|rpi|rpi32|macosx|ps3|ps5] [debug] [clean] [packages] [use_sdl2|use_sdl2_gpu] [verbose] [static] [one-job]"
     echo "    ps5: set PS5_TITLE_ID, PS5_TITLE_NAME, PS5_SCE_SYS (+ PS5_DCB, PS5_ASSETS, PS5_OUT) to also build the eboot and the title folder"
     exit 1
 }
@@ -249,16 +249,18 @@ build_target() {
                 export INCLUDE_DIRECTORIES
                 ;;
 
-            rpi|raspberry)
+            rpi|raspberry|rpi32|raspberry32)
+                # rpi32: Raspberry Pi OS de 32 bits (armhf, ARMv7: Pi 2, 3, 4, Zero 2 W); contenedor con gcc-arm-linux-gnueabihf y librerias armhf
+                if [[ "$i" == *32 ]]; then RPI_TRIPLE=arm-linux-gnueabihf; RPI_TC=rpi-armhf; else RPI_TRIPLE=aarch64-linux-gnu; RPI_TC=rpi-aarch64; fi
                 # Raspberry Pi (Linux ARM64: Pi 3, 4, 5, Zero 2 W con el sistema de 64 bits). Se compila desde un PC x86_64 dentro del contenedor
                 # docker/raspberry (Debian 11, compilador cruzado + librerias arm64), sin emulacion:
                 #   docker run --rm -u $(id -u):$(id -g) -v $PWD:/work bennugd2-rpi:bullseye ./build.sh rpi use_sdl2_gpu
-                TARGET=aarch64-linux-gnu
+                TARGET=$RPI_TRIPLE
                 COMPILER=""
                 SDL2GPUDIR="../../vendor/sdl-gpu/build/$ENV{TARGET}"
                 STATIC_ENABLED=1                                   # modulos dentro de bgdi (un solo ejecutable que copiar)
                 # video: con el FFmpeg 7.1 propio (vendor/rpi/ffmpeg/build_ff.sh); si no esta compilado, sin libmod_video. El 3D no va en ARM por ahora.
-                RPI_FF="${PWD}/vendor/rpi/ffmpeg/prefix"
+                RPI_FF="${PWD}/vendor/rpi/ffmpeg/prefix"; [ "$RPI_TRIPLE" = arm-linux-gnueabihf ] && RPI_FF="${PWD}/vendor/rpi/ffmpeg/prefix-armhf"
                 if [ -f "$RPI_FF/lib/libavformat.a" ]; then
                     EXCLUDE_FAKEDL_MODULES="libmod_3d"; RPI_SKIP="libmod_3d"
                     RPI_FFCMAKE="-DFFMPEG_INCLUDE_DIRS=$RPI_FF/include -DFFMPEG_LIBRARIES=$RPI_FF/lib/libavformat.a;$RPI_FF/lib/libavcodec.a;$RPI_FF/lib/libswscale.a;$RPI_FF/lib/libswresample.a;$RPI_FF/lib/libavutil.a;-l:libssl.a;-l:libcrypto.a;-l:libmp3lame.a;-l:libbz2.a;-l:liblzma.a;-lz;-lm;-ldl;-lpthread"
@@ -266,21 +268,21 @@ build_target() {
                     EXCLUDE_FAKEDL_MODULES="libmod_3d libmod_video"; RPI_SKIP="libmod_3d;libmod_video"; RPI_FFCMAKE=""
                 fi
                 EXTRA_CFLAGS+=" -D__RPI__"
-                RPI_LIB=/usr/lib/aarch64-linux-gnu
-                RPI_GPU_DIR="${PWD}/vendor/sdl-gpu/build/aarch64-linux-gnu"
+                RPI_LIB=/usr/lib/$RPI_TRIPLE
+                RPI_GPU_DIR="${PWD}/vendor/sdl-gpu/build/$RPI_TRIPLE"
                 if [ ! -f "$RPI_GPU_DIR/SDL_gpu/lib/libSDL2_gpu.a" ]; then          # sdl-gpu para ARM64 con GLES2/3 (una sola vez)
                     echo "### Building SDL_gpu for Raspberry Pi (GLES) ###"
-                    mkdir -p "$RPI_GPU_DIR" && ( cd "$RPI_GPU_DIR" && cmake ../.. -DCMAKE_TOOLCHAIN_FILE=${PWD%/vendor*}/cmake/Toolchains/rpi-aarch64.cmake \
+                    mkdir -p "$RPI_GPU_DIR" && ( cd "$RPI_GPU_DIR" && cmake ../.. -DCMAKE_TOOLCHAIN_FILE=${PWD%/vendor*}/cmake/Toolchains/$RPI_TC.cmake \
                         -DBUILD_SHARED=OFF -DBUILD_STATIC=ON -DBUILD_DEMOS=NO -DBUILD_TESTS=NO -DDISABLE_OPENGL=ON -DDISABLE_GLES_1=ON \
                         -DSDL2_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_LIBRARY=$RPI_LIB/libSDL2.so -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
                         && make -j"$(nproc)" ) || exit 1
                 fi
-                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/rpi-aarch64.cmake -DBUILD_TARGET=interpreter -DRPI=ON -DSKIP_MODULES=$RPI_SKIP $RPI_FFCMAKE \
+                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/$RPI_TC.cmake -DBUILD_TARGET=interpreter -DRPI=ON -DSKIP_MODULES=$RPI_SKIP $RPI_FFCMAKE \
                     -DSDL2_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_LIBRARY=$RPI_LIB/libSDL2.so \
                     -DSDL2_IMAGE_INCLUDE_DIR=/usr/include/SDL2 -DSDL2_IMAGE_LIBRARY=$RPI_LIB/libSDL2_image.so \
                     -DSDLMIXER_INCLUDE_DIR=/usr/include/SDL2 -DSDLMIXER_LIBRARY=$RPI_LIB/libSDL2_mixer.so \
                     -DSDL_GPU_INCLUDE_DIR=${PWD}/vendor/sdl-gpu/include -DSDL_GPU_LIBRARY=$RPI_GPU_DIR/SDL_gpu/lib/libSDL2_gpu.a"
-                INCLUDE_DIRECTORIES="$RPI_FF/include;/usr/include/SDL2;/usr/include/freetype2;/usr/include/aarch64-linux-gnu;/usr/include"
+                INCLUDE_DIRECTORIES="$RPI_FF/include;/usr/include/SDL2;/usr/include/freetype2;/usr/include/$RPI_TRIPLE;/usr/include"
                 export INCLUDE_DIRECTORIES
                 ;;
 

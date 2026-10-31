@@ -5,14 +5,17 @@
 # El codigo fuente (ffmpeg-7.1/) se descomprime aqui desde https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz y no se guarda en git.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRC="$HERE/ffmpeg-7.1"; B="$HERE/build"; mkdir -p "$B"; cd "$B"
-export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig PKG_CONFIG_PATH=
-"$SRC/configure" --prefix="$HERE/prefix" --cross-prefix=aarch64-linux-gnu- --enable-cross-compile --arch=aarch64 --target-os=linux --enable-pic \
+# ARCH=armhf compila la version de 32 bits (Raspberry Pi OS de 32 bits, ARMv7); por defecto, ARM64
+if [ "$ARCH" = armhf ]; then TRIPLE=arm-linux-gnueabihf; FFARCH=arm; CFL="-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard"; PFX="$HERE/prefix-armhf"; B="$HERE/build-armhf"
+else TRIPLE=aarch64-linux-gnu; FFARCH=aarch64; CFL="-march=armv8-a"; PFX="$HERE/prefix"; B="$HERE/build"; fi
+SRC="$HERE/ffmpeg-7.1"; mkdir -p "$B"; cd "$B"
+export PKG_CONFIG_LIBDIR=/usr/lib/$TRIPLE/pkgconfig:/usr/share/pkgconfig PKG_CONFIG_PATH=
+"$SRC/configure" --prefix="$PFX" --cross-prefix=$TRIPLE- --enable-cross-compile --arch=$FFARCH --target-os=linux --enable-pic \
   --pkg-config=pkg-config --pkg-config-flags=--static \
   --disable-shared --enable-static --disable-programs --disable-doc --disable-debug --disable-autodetect \
   --enable-version3 --enable-openssl --enable-zlib --enable-bzlib --enable-lzma --enable-libmp3lame \
   --disable-avdevice --enable-swscale --enable-swresample --enable-network --enable-neon \
-  --extra-cflags="-march=armv8-a"
+  --extra-cflags="$CFL"
 make -j"$(nproc)"
 make install
 echo FF_OK

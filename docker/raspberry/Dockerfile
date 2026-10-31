@@ -23,3 +23,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libssl-dev:arm64 libmp3lame-dev:arm64 libbz2-dev:arm64 liblzma-dev:arm64 xz-utils \
  && rm -rf /var/lib/apt/lists/*
+
+# Raspberry Pi OS de 32 bits (armhf, ARMv7): compilador cruzado y las mismas librerias en armhf
+RUN dpkg --add-architecture armhf \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf \
+      libsdl2-dev:armhf libsdl2-mixer-dev:armhf libsdl2-image-dev:armhf \
+      libgles2-mesa-dev:armhf libegl1-mesa-dev:armhf zlib1g-dev:armhf libfreetype6-dev:armhf \
+      libssl-dev:armhf libmp3lame-dev:armhf libbz2-dev:armhf liblzma-dev:armhf \
+ && rm -rf /var/lib/apt/lists/*

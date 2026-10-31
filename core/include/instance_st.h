@@ -4,7 +4,7 @@
 #ifndef BGD_UNALIGNED_TYPES
 #define BGD_UNALIGNED_TYPES
 #include <stdint.h>
-#ifdef __WEBOS__
+#if defined(__WEBOS__) || defined(__arm__)
 #define BGD_UA __attribute__((aligned(1)))
 #else
 #define BGD_UA
