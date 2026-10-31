@@ -270,6 +270,25 @@ int gr_set_mode( int width, int height, int flags ) {
         renderer_height = ( int ) scale_resolution % 10000L ;
     }
 
+#if !defined(__WEBOS__) && !defined(__PROSPERO__) && !defined(__ANDROID__) && !defined(PS3_PPU) && !defined(__SWITCH__)
+    /* A window bigger than the desktop (a 1920x1080 program on a 1366x768 screen) would come out cropped on every side and
+       with the panel on top of it: it is shrunk to fit the usable area, keeping its proportions. The program keeps drawing at
+       its own resolution (it is scaled to the window, like when the user resizes it). */
+    if ( !fullscreen && !getenv( "BGD_NOFIT" ) ) {
+        SDL_Rect usable;
+        if ( SDL_GetDisplayUsableBounds( 0, &usable ) == 0 && usable.w > 0 && usable.h > 0 ) {
+            int max_w = usable.w - 16, max_h = usable.h - 64;                 /* margin for the borders and the title bar */
+            if ( max_w > 0 && max_h > 0 && ( renderer_width > max_w || renderer_height > max_h ) ) {
+                double k = ( double ) max_w / renderer_width;
+                if ( ( double ) max_h / renderer_height < k ) k = ( double ) max_h / renderer_height;
+                renderer_width  = ( int ) ( renderer_width  * k );
+                renderer_height = ( int ) ( renderer_height * k );
+                scale_resolution = ( int64_t ) renderer_width * 10000L + renderer_height;
+            }
+        }
+    }
+#endif
+
     SDL_SetHint( SDL_HINT_GRAB_KEYBOARD, "1" );
 
 #ifdef USE_SDL2
