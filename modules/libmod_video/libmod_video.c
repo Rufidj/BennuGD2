@@ -1300,6 +1300,13 @@ static AVCodecContext * open_codec( AVFormatContext * fmt, int idx ) {
     c->thread_count = 0;                               /* let FFmpeg pick */
     if ( c->codec_type == AVMEDIA_TYPE_VIDEO && ( long ) par->width * par->height > 2300000L )
         c->thread_count = 4;                           /* every frame thread keeps whole 4K pictures: bound the memory */
+#ifdef __RPI__
+    /* The board decodes in software and its CPU is the limit: for big H.264 / HEVC pictures the loop filter is skipped on the pictures
+       nothing else is predicted from (a third faster to decode, hardly visible at this size). BGD_RPI_QUALITY=1 keeps it. */
+    if ( c->codec_type == AVMEDIA_TYPE_VIDEO && ( par->codec_id == AV_CODEC_ID_H264 || par->codec_id == AV_CODEC_ID_HEVC )
+         && par->width * ( long ) par->height > 1000000L && !getenv( "BGD_RPI_QUALITY" ) )
+        c->skip_loop_filter = AVDISCARD_NONREF;
+#endif
     if ( avcodec_open2( c, codec, NULL ) < 0 ) { avcodec_free_context( &c ); return NULL; }
     return c;
 }
