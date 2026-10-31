@@ -13,7 +13,7 @@ export PKG_CONFIG_LIBDIR=/usr/lib/$TRIPLE/pkgconfig:/usr/share/pkgconfig PKG_CON
 "$SRC/configure" --prefix="$PFX" --cross-prefix=$TRIPLE- --enable-cross-compile --arch=$FFARCH --target-os=linux --enable-pic \
   --pkg-config=pkg-config --pkg-config-flags=--static \
   --disable-shared --enable-static --disable-programs --disable-doc --disable-debug --disable-autodetect \
-  --enable-version3 --enable-openssl --enable-zlib --enable-bzlib --enable-lzma --enable-libmp3lame \
+  --enable-version3 --enable-openssl --enable-zlib --enable-bzlib --enable-lzma --enable-libmp3lame --enable-v4l2-m2m \
   --disable-avdevice --enable-swscale --enable-swresample --enable-network --enable-neon \
   --extra-cflags="$CFL"
 make -j"$(nproc)"

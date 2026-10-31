@@ -1294,6 +1294,21 @@ static AVCodecContext * open_codec( AVFormatContext * fmt, int idx ) {
     AVCodecParameters * par = fmt->streams[idx]->codecpar;
     const AVCodec * codec = avcodec_find_decoder( par->codec_id );
     if ( !codec ) return NULL;
+#ifdef __RPI__
+    /* Raspberry Pi (3 and 4): the H.264 decoder of the board through V4L2 (/dev/video10), only when asked for with BGD_RPI_HW=1. It is asked for
+       planar YUV 4:2:0, the format the rest of the player already takes; if it cannot be opened the software decoder is used. */
+    if ( par->codec_type == AVMEDIA_TYPE_VIDEO && par->codec_id == AV_CODEC_ID_H264 && getenv( "BGD_RPI_HW" ) && *getenv( "BGD_RPI_HW" ) != '0' ) {
+        const AVCodec * hc = avcodec_find_decoder_by_name( "h264_v4l2m2m" );
+        AVCodecContext * c = hc ? avcodec_alloc_context3( hc ) : NULL;
+        if ( c && avcodec_parameters_to_context( c, par ) >= 0 ) {
+            c->pix_fmt = AV_PIX_FMT_YUV420P;
+            c->thread_count = 1;
+            if ( avcodec_open2( c, hc, NULL ) >= 0 ) { fprintf( stderr, "libmod_video: hardware H.264 decoder (h264_v4l2m2m)\n" ); return c; }
+            fprintf( stderr, "libmod_video: h264_v4l2m2m could not be opened, using software\n" );
+        }
+        if ( c ) avcodec_free_context( &c );
+    }
+#endif
     AVCodecContext * c = avcodec_alloc_context3( codec );
     if ( !c ) return NULL;
     if ( avcodec_parameters_to_context( c, par ) < 0 ) { avcodec_free_context( &c ); return NULL; }
