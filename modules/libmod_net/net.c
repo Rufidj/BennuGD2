@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #ifdef _WIN32
@@ -162,11 +163,35 @@ _net *net_open(enum net_mode mode, enum net_proto proto, char *addr, int port) {
                 continue;
             }
         } else if (proto == NET_PROTO_TCP) {
+#if defined(_WIN32) || defined(__PROSPERO__) || defined(__SWITCH__)
             if (connect(neth->sock, p->ai_addr, p->ai_addrlen) != 0) {
                 closesocket(neth->sock);
                 perror("Error connecting socket");
                 continue;
             }
+#else
+            /* connect con tiempo limite (4 s): sin esto, una IP que no responde congela el juego durante minutos */
+            {
+                int fl = fcntl(neth->sock, F_GETFL, 0);
+                fcntl(neth->sock, F_SETFL, fl | O_NONBLOCK);
+                int cr = connect(neth->sock, p->ai_addr, p->ai_addrlen);
+                if (cr != 0 && errno == EINPROGRESS) {
+                    fd_set wf; struct timeval tvc = { 4, 0 };
+                    FD_ZERO(&wf); FD_SET(neth->sock, &wf);
+                    if (select(neth->sock + 1, NULL, &wf, NULL, &tvc) > 0) {
+                        int soerr = 1; socklen_t sl = sizeof(soerr);
+                        getsockopt(neth->sock, SOL_SOCKET, SO_ERROR, &soerr, &sl);
+                        cr = soerr == 0 ? 0 : -1;
+                    } else cr = -1;
+                }
+                fcntl(neth->sock, F_SETFL, fl);
+                if (cr != 0) {
+                    closesocket(neth->sock);
+                    fprintf(stderr, "No se pudo conectar (sin respuesta o rechazado)\n");
+                    continue;
+                }
+            }
+#endif
         }
 
 #if _WIN32
@@ -321,6 +346,13 @@ int net_recv(_net *neth, void *buf, size_t len) {
     }
 
     if (recv_bytes == -1) {
+#ifdef _WIN32
+        int e = WSAGetLastError();
+        if (e == WSAEWOULDBLOCK) return -1;                       /* sin datos: no es un error que valga un mensaje */
+#else
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -1;
+        if (errno == ECONNRESET || errno == ENOTCONN || errno == EPIPE) return NET_DISCONNECTED;   /* el otro lado se ha ido: no es un error */
+#endif
         perror("Error receiving data");
         return -1;
     }
@@ -466,3 +498,22 @@ int net_is_message_incoming(_net *neth) {
 /* --------------------------------------------------------------------------- */
 
 #endif
+
+/* IP local (IPv4) por la que se sale a internet: se "conecta" un socket UDP a una direccion publica (no se envia nada) y se lee
+   a que direccion local lo asocia el sistema. Devuelve NULL si no hay red. Hay que liberar el resultado con free(). */
+char * net_getlocaladdr(void) {
+#ifndef PS3_PPU
+    struct sockaddr_in dst, loc; socklen_t ll = sizeof(loc);
+    SOCKET so = socket(AF_INET, SOCK_DGRAM, 0);
+    if (so == (SOCKET)-1) return NULL;
+    memset(&dst, 0, sizeof(dst)); dst.sin_family = AF_INET; dst.sin_port = htons(9); inet_pton(AF_INET, "192.0.2.1", &dst.sin_addr);
+    if (connect(so, (struct sockaddr *)&dst, sizeof(dst)) != 0 || getsockname(so, (struct sockaddr *)&loc, &ll) != 0) { closesocket(so); return NULL; }
+    closesocket(so);
+    char *ip = malloc(INET_ADDRSTRLEN);
+    if (!ip) return NULL;
+    if (!inet_ntop(AF_INET, &loc.sin_addr, ip, INET_ADDRSTRLEN)) { free(ip); return NULL; }
+    return ip;
+#else
+    return NULL;
+#endif
+}

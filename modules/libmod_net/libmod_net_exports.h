@@ -66,6 +66,7 @@ DLSYSFUNCS  __bgdexport( libmod_net, functions_exports )[] = {
     FUNC( "NET_GETAVAILABLEBYTES"       , "P"           , TYPE_INT      , libmod_net_getavailablebytes          ),
     FUNC( "NET_GETRECEIVEBUFFERSIZE"    , "P"           , TYPE_INT      , libmod_net_getReceiveBufferSize       ),
     FUNC( "NET_GETREMOTEADDR"           , "P"           , TYPE_STRING   , libmod_net_getremoteaddr              ),
+    FUNC( "NET_GETLOCALADDR"            , ""            , TYPE_STRING   , libmod_net_getlocaladdr               ),
     FUNC( "NET_IS_NEW_CONNECTION"       , "P"           , TYPE_INT      , libmod_net_is_new_connection          ),
     FUNC( "NET_IS_MESSAGE_INCOMING"     , "P"           , TYPE_INT      , libmod_net_is_message_incoming        ),
 

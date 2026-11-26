@@ -101,6 +101,16 @@ int64_t libmod_net_getremoteaddr( INSTANCE *my, int64_t *params ) {
 
 /* --------------------------------------------------------------------------- */
 
+int64_t libmod_net_getlocaladdr( INSTANCE *my, int64_t *params ) {
+    int64_t r = 0;
+    char * ip = net_getlocaladdr();
+    if ( ip ) { r = string_new( ip ) ; free( ip ); } else { r = string_new( "" ) ; }
+    string_use( r ) ;
+    return r ;
+}
+
+/* --------------------------------------------------------------------------- */
+
 int64_t libmod_net_is_new_connection( INSTANCE *my, int64_t *params ) {
     return ( int64_t ) net_is_new_connection( ( _net * )( intptr_t ) params[ 0 ] );
 }

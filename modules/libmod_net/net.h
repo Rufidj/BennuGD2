@@ -120,6 +120,7 @@ TODO: PS3
 
     extern int net_init();
     extern void net_exit();
+    extern char * net_getlocaladdr(void);
     extern _net *net_open(enum net_mode mode, enum net_proto proto, char *addr, int port);
     extern int net_wait(List *socks, int timeout, List *events);
     extern int net_send(_net *neth, const void *buf, size_t len);
