@@ -163,7 +163,24 @@ _net *net_open(enum net_mode mode, enum net_proto proto, char *addr, int port) {
                 continue;
             }
         } else if (proto == NET_PROTO_TCP) {
-#if defined(_WIN32) || defined(__PROSPERO__) || defined(__SWITCH__)
+#if defined(_WIN32)
+            /* connect con tiempo limite (4 s) tambien en Windows */
+            {
+                u_long nb = 1; ioctlsocket(neth->sock, FIONBIO, &nb);
+                int cr = connect(neth->sock, p->ai_addr, (int)p->ai_addrlen);
+                if (cr != 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+                    fd_set wf, ef; struct timeval tvc = { 4, 0 };
+                    FD_ZERO(&wf); FD_ZERO(&ef); FD_SET(neth->sock, &wf); FD_SET(neth->sock, &ef);
+                    cr = (select(0, NULL, &wf, &ef, &tvc) > 0 && FD_ISSET(neth->sock, &wf) && !FD_ISSET(neth->sock, &ef)) ? 0 : -1;
+                }
+                nb = 0; ioctlsocket(neth->sock, FIONBIO, &nb);
+                if (cr != 0) {
+                    closesocket(neth->sock);
+                    fprintf(stderr, "No se pudo conectar (sin respuesta o rechazado)\n");
+                    continue;
+                }
+            }
+#elif defined(__PROSPERO__) || defined(__SWITCH__)
             if (connect(neth->sock, p->ai_addr, p->ai_addrlen) != 0) {
                 closesocket(neth->sock);
                 perror("Error connecting socket");
