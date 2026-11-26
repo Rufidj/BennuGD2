@@ -50,6 +50,13 @@ extern int64_t libmod_net_getavailablebytes( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_getReceiveBufferSize( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_getremoteaddr( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_getlocaladdr( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_udp_open( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_udp_sendto( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_udp_recv( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_udp_from_ip( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_udp_from_port( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_udp_close( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_udp_stun( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_is_new_connection( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_is_message_incoming( INSTANCE *my, int64_t *params );
 

@@ -121,6 +121,13 @@ TODO: PS3
     extern int net_init();
     extern void net_exit();
     extern char * net_getlocaladdr(void);
+    extern void *net_udp_open(int port);
+    extern int net_udp_sendto(void *u, const char *ip, int port, const void *buf, size_t len);
+    extern int net_udp_recv(void *u, void *buf, size_t len);
+    extern const char *net_udp_from_ip(void *u);
+    extern int net_udp_from_port(void *u);
+    extern void net_udp_close(void *u);
+    extern char *net_udp_stun(void *u, const char *server, int port);
     extern _net *net_open(enum net_mode mode, enum net_proto proto, char *addr, int port);
     extern int net_wait(List *socks, int timeout, List *events);
     extern int net_send(_net *neth, const void *buf, size_t len);

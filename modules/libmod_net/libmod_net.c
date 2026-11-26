@@ -101,6 +101,48 @@ int64_t libmod_net_getremoteaddr( INSTANCE *my, int64_t *params ) {
 
 /* --------------------------------------------------------------------------- */
 
+int64_t libmod_net_udp_open( INSTANCE *my, int64_t *params ) {
+    return ( int64_t )( intptr_t ) net_udp_open( ( int ) params[ 0 ] );
+}
+
+int64_t libmod_net_udp_sendto( INSTANCE *my, int64_t *params ) {
+    const char * ip = string_get( params[ 1 ] );
+    int r = net_udp_sendto( ( void * )( intptr_t ) params[ 0 ], ip, ( int ) params[ 2 ], ( const void * )( intptr_t ) params[ 3 ], ( size_t ) params[ 4 ] );
+    string_discard( params[ 1 ] );
+    return ( int64_t ) r;
+}
+
+int64_t libmod_net_udp_recv( INSTANCE *my, int64_t *params ) {
+    return ( int64_t ) net_udp_recv( ( void * )( intptr_t ) params[ 0 ], ( void * )( intptr_t ) params[ 1 ], ( size_t ) params[ 2 ] );
+}
+
+int64_t libmod_net_udp_from_ip( INSTANCE *my, int64_t *params ) {
+    int64_t r = string_new( net_udp_from_ip( ( void * )( intptr_t ) params[ 0 ] ) );
+    string_use( r );
+    return r;
+}
+
+int64_t libmod_net_udp_from_port( INSTANCE *my, int64_t *params ) {
+    return ( int64_t ) net_udp_from_port( ( void * )( intptr_t ) params[ 0 ] );
+}
+
+int64_t libmod_net_udp_close( INSTANCE *my, int64_t *params ) {
+    net_udp_close( ( void * )( intptr_t ) params[ 0 ] );
+    return 0;
+}
+
+int64_t libmod_net_udp_stun( INSTANCE *my, int64_t *params ) {
+    const char * srv = string_get( params[ 1 ] );
+    char * r = net_udp_stun( ( void * )( intptr_t ) params[ 0 ], srv, ( int ) params[ 2 ] );
+    string_discard( params[ 1 ] );
+    int64_t s = string_new( r ? r : "" );
+    if ( r ) free( r );
+    string_use( s );
+    return s;
+}
+
+/* --------------------------------------------------------------------------- */
+
 int64_t libmod_net_getlocaladdr( INSTANCE *my, int64_t *params ) {
     int64_t r = 0;
     char * ip = net_getlocaladdr();
