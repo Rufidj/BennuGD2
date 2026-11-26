@@ -124,7 +124,7 @@ int64_t libmod_net_voice_speaking( INSTANCE *my, int64_t *params ) {
     return ( SDL_GetTicks() - hab[s].ultimo ) < 350 ? 1 : 0;
 }
 int64_t libmod_net_voice_level( INSTANCE *my, int64_t *params ) { return nivel; }
-int64_t libmod_net_voice_volume( INSTANCE *my, int64_t *params ) { volumen = ( int ) params[0]; if ( volumen < 0 ) volumen = 0; if ( volumen > 200 ) volumen = 200; return 0; }
+int64_t libmod_net_voice_volume( INSTANCE *my, int64_t *params ) { volumen = ( int ) params[0]; if ( volumen < 0 ) volumen = 0; if ( volumen > 400 ) volumen = 400; return 0; }
 int64_t libmod_net_voice_gate( INSTANCE *my, int64_t *params ) { puerta = ( int ) params[0]; return 0; }
 
 #else
