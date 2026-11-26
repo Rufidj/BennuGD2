@@ -57,6 +57,14 @@ extern int64_t libmod_net_udp_from_ip( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_udp_from_port( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_udp_close( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_udp_stun( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_start( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_stop( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_encode( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_decode( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_speaking( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_level( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_volume( INSTANCE *my, int64_t *params );
+extern int64_t libmod_net_voice_gate( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_is_new_connection( INSTANCE *my, int64_t *params );
 extern int64_t libmod_net_is_message_incoming( INSTANCE *my, int64_t *params );
 
