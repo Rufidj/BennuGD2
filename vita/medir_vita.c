@@ -30,7 +30,19 @@ V( M_FINISH, glFinish, ( void ), () )
 V( M_READ, glReadPixels, ( GLint a, GLint b, GLsizei c, GLsizei d, GLenum e, GLenum f, void * g ), ( a, b, c, d, e, f, g ) )
 V( M_TEXIMG, glTexImage2D, ( GLenum a, GLint b, GLint c, GLsizei d, GLsizei e, GLint f, GLenum g, GLenum h, const void * i ), ( a, b, c, d, e, f, g, h, i ) )
 V( M_TEXSUB, glTexSubImage2D, ( GLenum a, GLint b, GLint c, GLint d, GLsizei e, GLsizei f, GLenum g, GLenum h, const void * i ), ( a, b, c, d, e, f, g, h, i ) )
-V( M_BUFDATA, glBufferData, ( GLenum a, GLsizei b, const void * c, GLenum d ), ( a, b, c, d ) )
+/* quien sube geometria: llamadas y KB por direccion de llamada (se resuelven con addr2line) */
+static struct { void * de; unsigned veces; unsigned long long bytes; } sube_[ 64 ];
+void __real_glBufferData( GLenum a, GLsizei b, const void * c, GLenum d );
+void __wrap_glBufferData( GLenum a, GLsizei b, const void * c, GLenum d ) {
+    if ( activo > 0 ) { void * de = __builtin_return_address( 0 );
+        for ( int i = 0; i < 64; i++ ) if ( !sube_[ i ].de || sube_[ i ].de == de ) { sube_[ i ].de = de; sube_[ i ].veces++; sube_[ i ].bytes += b; break; } }
+    MIDE( M_BUFDATA, __real_glBufferData( a, b, c, d ) );
+}
+static void sube_informe( unsigned fotos ) {
+    printf( "SUBIDAS (llamante veces/KB por fotograma):" );
+    for ( int i = 0; i < 64 && sube_[ i ].de; i++ ) if ( sube_[ i ].veces >= fotos ) printf( " %p=%.1f/%.1f", sube_[ i ].de, ( double ) sube_[ i ].veces / fotos, sube_[ i ].bytes / 1024.0 / fotos );
+    printf( "\n" ); memset( sube_, 0, sizeof sube_ );
+}
 V( M_BUFSUB, glBufferSubData, ( GLenum a, GLintptr b, GLsizeiptr c, const void * d ), ( a, b, c, d ) )
 W( M_ESCENA, int, sceGxmBeginScene, ( SceGxmContext * a, unsigned int b, const SceGxmRenderTarget * c, const SceGxmValidRegion * d, SceGxmSyncObject * e, SceGxmSyncObject * f,
     const SceGxmColorSurface * g, const SceGxmDepthStencilSurface * h ), ( a, b, c, d, e, f, g, h ) )
@@ -129,7 +141,7 @@ void medir_tras_presentar( double gpu_ms, double swap_ms ) {
     n++; gpu += gpu_ms; swp += swap_ms;
     {   static uint64_t ant = 0; static double peor = 0; static unsigned largos = 0; static double media = 100.0;
         uint64_t ya = AHORA; if ( ant ) { double d = ( ya - ant ) / 1000.0; if ( d > peor ) peor = d; if ( d > media * 1.35 ) { largos++; if ( n > 3 ) printf( "LARGO ms=%.0f (normal %.0f) funciones=%.0f la_mas_lenta=%s %.0f\n", d, media, foto_us / 1000.0, foto_peor, foto_max / 1000.0 ); } media += ( d - media ) * 0.05; } ant = ya; foto_us = foto_max = 0; foto_peor = "";
-        if ( ya - t0 >= 10000000ULL && n >= 3 ) { printf( "TIRONES peor=%.0fms fotogramas_largos=%u de %u\n", peor, largos, n ); sys_informe( n ); pro_informe( n ); esperas_informe( n ); peor = 0; largos = 0; }
+        if ( ya - t0 >= 10000000ULL && n >= 3 ) { printf( "TIRONES peor=%.0fms fotogramas_largos=%u de %u\n", peor, largos, n ); sys_informe( n ); pro_informe( n ); sube_informe( n ); esperas_informe( n ); peor = 0; largos = 0; }
     }
     if ( AHORA - t0 < 10000000ULL || n < 3 ) return;
     printf( "MEDIR esperando_gpu=%d fotogramas=%u total=%.1f cpu_hilo_principal=%.1f presentar=%.1f resto_gpu=%.1f vertices=%llu |", espera, n,

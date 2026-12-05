@@ -97,7 +97,7 @@ static const char * vita_shadow_frag =
     "    vec3 sol = uLightColor * (uLightIntensity * 0.85 * d);\n" \
     "    vec3 tinte = uAlbedoColor * uEntityColor;\n" \
     "    vLuz = curva(amb + sol) * tinte;\n" \
-    "    vOscuro = curva(amb * 0.95 + sol * 0.3) * tinte;\n" \
+    "    vOscuro = curva(amb * 0.68 + sol * 0.12) * tinte;\n" \
     "    float f = 0.0;\n" \
     "    if (uFogEnabled == 1) f = clamp((distance(w.xyz, uCameraPosition) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n" \
     "    vNiebla = vec4(curva(uFogColor * 2.0) * 0.55, f);\n" \
@@ -147,7 +147,7 @@ static const char * vita_main_vert_faro = VITA_VERT( VITA_FARO_DECL, VITA_FARO_M
     RECORTE \
     "    float s = 0.0;\n" \
     "    if (uCastShadow == 1 && abs(vSombra.x - 0.5) < 0.495 && abs(vSombra.y - 0.5) < 0.495 && vSombra.z <= 1.0)\n" \
-    "        s = step(dot(texture2D(uShadowMap, vSombra.xy).rgb, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)), vSombra.z - 0.0012);\n" \
+    "        s = step(dot(texture2D(uShadowMap, vSombra.xy).rgb, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)), vSombra.z - 0.0006);\n" \
     "    vec3 col = texel.rgb * mix(vLuz, vOscuro, s);\n" \
     FARO_SUMA \
     "    gl_FragColor = vec4(mix(col, vNiebla.rgb, vNiebla.a), uOpacity);\n" \
