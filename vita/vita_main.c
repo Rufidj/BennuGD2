@@ -26,14 +26,14 @@ static void memoria( const char * donde ) {
     free( a ); free( b );
 }
 
-/* cada 10 s: lo usado del heap (malloc) y lo libre de vitaGL (texturas y buffers) */
+/* cada 3 s: lo usado del heap (malloc) y lo libre de vitaGL (texturas y buffers) */
 #include <malloc.h>
 #include <pthread.h>
 static void * informe_memoria( void * x ) {
     ( void ) x;
     { FILE * f = fopen( "ux0:data/bennugd2/medir", "r" ); if ( !f ) return NULL; fclose( f ); }
     for ( ;; ) {
-        sceKernelDelayThread( 10 * 1000 * 1000 );
+        sceKernelDelayThread( 3 * 1000 * 1000 );
         struct mallinfo mi = mallinfo();
         fprintf( stderr, "MEMORIA heap usado=%d MB (de %d) | vitaGL libre: total=%d MB ram=%d cdram=%d phycont=%d\n",
                  ( int ) ( mi.uordblks >> 20 ), ( int ) ( mi.arena >> 20 ), ( int ) ( vglMemFree( VGL_MEM_ALL ) >> 20 ),
@@ -44,7 +44,7 @@ static void * informe_memoria( void * x ) {
 }
 
 /* memoria: la del programa (malloc) y la pila del hilo principal; lo que sobra de la RAM se lo queda vitaGL */
-int _newlib_heap_size_user = 290 * 1024 * 1024;
+int _newlib_heap_size_user = 250 * 1024 * 1024;     /* lo que sobra es de vitaGL: texturas y mallas */
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
 int bgdi_main( int argc, char * argv[] );

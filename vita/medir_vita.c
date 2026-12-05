@@ -66,12 +66,58 @@ static void sys_informe( unsigned fotos ) {
     printf( "\n" ); memset( sys_, 0, sizeof sys_ );
 }
 
+/* esperas del HILO PRINCIPAL: donde se queda parado el procesador sin ejecutar nada */
+#include <psp2/display.h>
+enum { E_SEMA, E_EVENTO, E_DORMIR, E_LWMUTEX, E_MUTEX, E_LWCOND, E_COND, E_VBLANK, E_FINESCENA, E_DIBUJO, E_UNIFV, E_UNIFF, E_NUM };
+static const char * e_nom[ E_NUM ] = { "sema", "evento", "dormir", "lwmutex", "mutex", "lwcond", "cond", "vblank", "gxmEndScene", "gxmDraw", "reservaUniV", "reservaUniF" };
+static uint64_t e_us[ E_NUM ], e_max[ E_NUM ]; static unsigned long long e_veces[ E_NUM ]; static SceUID principal = 0;
+#define E( id, f, params, args ) int __real_##f params; int __wrap_##f params { \
+    if ( activo <= 0 || sceKernelGetThreadId() != principal ) return __real_##f args; \
+    uint64_t t_ = AHORA; int r_ = __real_##f args; t_ = AHORA - t_; e_us[ id ] += t_; e_veces[ id ]++; if ( t_ > e_max[ id ] ) e_max[ id ] = t_; return r_; }
+E( E_SEMA, sceKernelWaitSema, ( SceUID a, int b, SceUInt * c ), ( a, b, c ) )
+E( E_EVENTO, sceKernelWaitEventFlag, ( SceUID a, unsigned int b, unsigned int c, unsigned int * d, SceUInt * e ), ( a, b, c, d, e ) )
+E( E_DORMIR, sceKernelDelayThread, ( SceUInt a ), ( a ) )
+E( E_LWMUTEX, sceKernelLockLwMutex, ( SceKernelLwMutexWork * a, int b, unsigned int * c ), ( a, b, c ) )
+E( E_MUTEX, sceKernelLockMutex, ( SceUID a, int b, unsigned int * c ), ( a, b, c ) )
+E( E_LWCOND, sceKernelWaitLwCond, ( SceKernelLwCondWork * a, unsigned int * b ), ( a, b ) )
+E( E_COND, sceKernelWaitCond, ( SceUID a, unsigned int * b ), ( a, b ) )
+E( E_VBLANK, sceDisplayWaitVblankStartMulti, ( unsigned int a ), ( a ) )
+E( E_FINESCENA, sceGxmEndScene, ( SceGxmContext * a, const SceGxmNotification * b, const SceGxmNotification * c ), ( a, b, c ) )
+E( E_DIBUJO, sceGxmDraw, ( SceGxmContext * a, SceGxmPrimitiveType b, SceGxmIndexFormat c, const void * d, unsigned int e ), ( a, b, c, d, e ) )
+E( E_UNIFV, sceGxmReserveVertexDefaultUniformBuffer, ( SceGxmContext * a, void ** b ), ( a, b ) )
+E( E_UNIFF, sceGxmReserveFragmentDefaultUniformBuffer, ( SceGxmContext * a, void ** b ), ( a, b ) )
+static void esperas_informe( unsigned fotos ) {
+    printf( "ESPERAS (hilo principal, ms/fotograma / veces / peor):" );
+    for ( int i = 0; i < E_NUM; i++ ) if ( e_veces[ i ] ) printf( " %s=%.1f/%.1f/%.1f", e_nom[ i ], e_us[ i ] / 1000.0 / fotos, ( double ) e_veces[ i ] / fotos, e_max[ i ] / 1000.0 );
+    printf( "\n" ); memset( e_us, 0, sizeof e_us ); memset( e_veces, 0, sizeof e_veces ); memset( e_max, 0, sizeof e_max );
+}
+
+/* tiempo de cada tipo de proceso del juego (sus FRAME), tambien desde interpreter.c mientras se mide */
+#define NPRO 256
+static struct { const char * n; uint64_t us; unsigned veces; } pro_[ NPRO ];
+void medir_proceso( const char * n, uint64_t t ) {
+    unsigned h = ( ( unsigned ) n >> 2 ) & ( NPRO - 1 );
+    for ( int k = 0; k < NPRO; k++, h = ( h + 1 ) & ( NPRO - 1 ) )
+        if ( !pro_[ h ].n || pro_[ h ].n == n ) { pro_[ h ].n = n; pro_[ h ].us += AHORA - t; pro_[ h ].veces++; return; }
+}
+static void pro_informe( unsigned fotos ) {
+    uint64_t total = 0; for ( int i = 0; i < NPRO; i++ ) total += pro_[ i ].us;
+    printf( "PROCESOS total=%.1fms/fotograma:", total / 1000.0 / fotos );
+    for ( int k = 0; k < 14; k++ ) {
+        int m = -1; for ( int i = 0; i < NPRO; i++ ) if ( pro_[ i ].us && ( m < 0 || pro_[ i ].us > pro_[ m ].us ) ) m = i;
+        if ( m < 0 ) break;
+        printf( " %s=%.1f/%.0f", pro_[ m ].n, pro_[ m ].us / 1000.0 / fotos, ( double ) pro_[ m ].veces / fotos ); pro_[ m ].us = 0;
+    }
+    printf( "\n" ); memset( pro_, 0, sizeof pro_ );
+}
+
 /* se llama al presentar: antes (para esperar a la grafica) y despues (para contar) */
 double medir_antes_de_presentar( void ) {
     if ( activo < 0 ) {
         FILE * f = fopen( "ux0:data/bennugd2/medir", "r" ); activo = f != NULL; if ( f ) fclose( f );
         f = fopen( "ux0:data/bennugd2/medirgpu", "r" ); con_gpu = f != NULL; if ( f ) fclose( f );     /* esperar a la grafica frena */
     }
+    if ( !principal ) principal = sceKernelGetThreadId();
     if ( !activo || !espera ) return 0;
     uint64_t t = AHORA; __real_sceGxmFinish( gxm_context ); return ( AHORA - t ) / 1000.0;
 }
@@ -83,7 +129,7 @@ void medir_tras_presentar( double gpu_ms, double swap_ms ) {
     n++; gpu += gpu_ms; swp += swap_ms;
     {   static uint64_t ant = 0; static double peor = 0; static unsigned largos = 0; static double media = 100.0;
         uint64_t ya = AHORA; if ( ant ) { double d = ( ya - ant ) / 1000.0; if ( d > peor ) peor = d; if ( d > media * 1.35 ) { largos++; if ( n > 3 ) printf( "LARGO ms=%.0f (normal %.0f) funciones=%.0f la_mas_lenta=%s %.0f\n", d, media, foto_us / 1000.0, foto_peor, foto_max / 1000.0 ); } media += ( d - media ) * 0.05; } ant = ya; foto_us = foto_max = 0; foto_peor = "";
-        if ( ya - t0 >= 10000000ULL && n >= 3 ) { printf( "TIRONES peor=%.0fms fotogramas_largos=%u de %u\n", peor, largos, n ); sys_informe( n ); peor = 0; largos = 0; }
+        if ( ya - t0 >= 10000000ULL && n >= 3 ) { printf( "TIRONES peor=%.0fms fotogramas_largos=%u de %u\n", peor, largos, n ); sys_informe( n ); pro_informe( n ); esperas_informe( n ); peor = 0; largos = 0; }
     }
     if ( AHORA - t0 < 10000000ULL || n < 3 ) return;
     printf( "MEDIR esperando_gpu=%d fotogramas=%u total=%.1f cpu_hilo_principal=%.1f presentar=%.1f resto_gpu=%.1f vertices=%llu |", espera, n,

@@ -52,57 +52,86 @@ static const char * vita_shadow_frag =
 /* Shaders principales. La GPU de la Vita no puede con la luz calculada por pixel a 960x544: aqui TODA la luz se calcula
    por vertice (color con sol y color en sombra, con la misma curva de tono aplicada sobre un gris medio) y el pixel solo
    lee la textura, mira la sombra con una muestra y mezcla la niebla. */
-static const char * vita_main_vert =
-    "attribute vec3 position;\n"
-    "attribute vec3 normal;\n"
-    "attribute vec2 texcoord;\n"
-    "uniform mat4 uModel;\n"
-    "uniform mat4 uView;\n"
-    "uniform mat4 uProjection;\n"
-    "uniform mat3 uNormalMatrix;\n"
-    "uniform mat4 uLightSpaceMatrix;\n"
-    "uniform vec3 uAlbedoColor;\n"
-    "uniform vec3 uEntityColor;\n"
-    "uniform vec3 uAmbientLight;\n"
-    "uniform float uAmbientIntensity;\n"
-    "uniform vec3 uLightDirection;\n"
-    "uniform vec3 uLightColor;\n"
-    "uniform float uLightIntensity;\n"
-    "uniform int uFogEnabled;\n"
-    "uniform vec3 uFogColor;\n"
-    "uniform float uFogStart;\n"
-    "uniform float uFogEnd;\n"
-    "uniform vec3 uCameraPosition;\n"
-    "uniform int uScreen;\n"
-    "uniform float uExposure;\n"
-    "varying vec2 VS_OUT_texcoord;\n"
-    "varying vec3 vLuz;\n"
-    "varying vec3 vOscuro;\n"
-    "varying vec4 vNiebla;\n"
-    "varying vec3 vSombra;\n"
-    "vec3 curva(vec3 c) {\n"                    /* ACES sobre un gris 0.5, devuelta como factor para el color de la textura */
-    "    vec3 x = c * (0.5 * uExposure);\n"
-    "    return min((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14) * 1.65, vec3(1.12));\n"
+#define VITA_VERT(FARO_DECL, FARO_MAIN) \
+    "attribute vec3 position;\n" \
+    "attribute vec3 normal;\n" \
+    "attribute vec2 texcoord;\n" \
+    "uniform mat4 uModel;\n" \
+    "uniform mat4 uView;\n" \
+    "uniform mat4 uProjection;\n" \
+    "uniform mat3 uNormalMatrix;\n" \
+    "uniform mat4 uLightSpaceMatrix;\n" \
+    "uniform vec3 uAlbedoColor;\n" \
+    "uniform vec3 uEntityColor;\n" \
+    "uniform vec3 uAmbientLight;\n" \
+    "uniform float uAmbientIntensity;\n" \
+    "uniform vec3 uLightDirection;\n" \
+    "uniform vec3 uLightColor;\n" \
+    "uniform float uLightIntensity;\n" \
+    "uniform int uFogEnabled;\n" \
+    "uniform vec3 uFogColor;\n" \
+    "uniform float uFogStart;\n" \
+    "uniform float uFogEnd;\n" \
+    "uniform vec3 uCameraPosition;\n" \
+    "uniform int uScreen;\n" \
+    "uniform float uExposure;\n" \
+    "varying vec2 VS_OUT_texcoord;\n" \
+    "varying vec3 vLuz;\n" \
+    "varying vec3 vOscuro;\n" \
+    "varying vec4 vNiebla;\n" \
+    "varying vec3 vSombra;\n" \
+    "uniform float uMojado;\n" \
+    FARO_DECL \
+    "vec3 curva(vec3 c) {\n" \
+    "    vec3 x = c * (0.5 * uExposure);\n" \
+    "    return min((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14) * 1.65, vec3(1.12));\n" \
+    "}\n" \
+    "void main() {\n" \
+    "    vec4 w = uModel * vec4(position, 1.0);\n" \
+    "    vec3 n = normalize(uNormalMatrix * normal);\n" \
+    "    gl_Position = uProjection * (uView * w);\n" \
+    "    VS_OUT_texcoord = texcoord;\n" \
+    "    vSombra = (uLightSpaceMatrix * vec4(w.xyz + n * 0.12, 1.0)).xyz * 0.5 + 0.5;\n" \
+    "    float d = dot(n, normalize(-uLightDirection)) * 0.45 + 0.55;\n" \
+    "    vec3 amb = uAmbientLight * uAmbientIntensity * (2.4 + 0.4 * n.y);\n" \
+    "    vec3 sol = uLightColor * (uLightIntensity * 0.85 * d);\n" \
+    "    vec3 tinte = uAlbedoColor * uEntityColor;\n" \
+    "    vLuz = curva(amb + sol) * tinte;\n" \
+    "    vOscuro = curva(amb * 0.95 + sol * 0.3) * tinte;\n" \
+    "    float f = 0.0;\n" \
+    "    if (uFogEnabled == 1) f = clamp((distance(w.xyz, uCameraPosition) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n" \
+    "    vNiebla = vec4(curva(uFogColor * 2.0) * 0.55, f);\n" \
+    "    float mojado = 1.0 - 0.32 * uMojado * clamp(n.y, 0.0, 1.0);\n" \
+    "    vLuz *= mojado; vOscuro *= mojado;\n" \
+    FARO_MAIN \
+    "    if (uScreen == 1) { vLuz = uAlbedoColor; vOscuro = uAlbedoColor; vNiebla.a = 0.0; }\n" \
     "}\n"
-    "void main() {\n"
-    "    vec4 w = uModel * vec4(position, 1.0);\n"
-    "    vec3 n = normalize(uNormalMatrix * normal);\n"
-    "    gl_Position = uProjection * (uView * w);\n"
-    "    VS_OUT_texcoord = texcoord;\n"
-    "    vSombra = (uLightSpaceMatrix * vec4(w.xyz + n * 0.12, 1.0)).xyz * 0.5 + 0.5;\n"
-    "    float d = dot(n, normalize(-uLightDirection)) * 0.45 + 0.55;\n"
-    "    vec3 amb = uAmbientLight * uAmbientIntensity * (2.4 + 0.4 * n.y);\n"
-    "    vec3 sol = uLightColor * (uLightIntensity * 0.85 * d);\n"
-    "    vec3 tinte = uAlbedoColor * uEntityColor;\n"
-    "    vLuz = curva(amb + sol) * tinte;\n"
-    "    vOscuro = curva(amb * 0.95 + sol * 0.3) * tinte;\n"
-    "    float f = 0.0;\n"
-    "    if (uFogEnabled == 1) f = clamp((distance(w.xyz, uCameraPosition) - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);\n"
-    "    vNiebla = vec4(curva(uFogColor * 2.0) * 0.55, f);\n"
-    "    if (uScreen == 1) { vLuz = uAlbedoColor; vOscuro = uAlbedoColor; vNiebla.a = 0.0; }\n"
-    "}\n";
 
-#define VITA_FRAG(RECORTE) \
+/* FAROS (variante de noche): el foco del kart. El vertice pasa su posicion en el sistema del haz (lado, alto, delante),
+   que se interpola exacta, y el pixel calcula el cono: se ve redondo aunque los triangulos de la pista sean grandes.
+   Ademas un resplandor suave alrededor del kart, por vertice. */
+#define VITA_FARO_DECL \
+    "uniform vec3 uFaroPos;\n" \
+    "uniform vec3 uFaroDir;\n" \
+    "uniform vec3 uFaroCol;\n" \
+    "uniform vec4 uHalo;\n" \
+    "uniform vec3 uHaloCol;\n" \
+    "varying vec3 vFaro;\n" \
+    "varying vec3 vFaroLuz;\n"
+#define VITA_FARO_MAIN \
+    "    vec3 r = w.xyz - uFaroPos;\n" \
+    "    float z = dot(r, uFaroDir);\n" \
+    "    vFaro = vec3(r.x * uFaroDir.z - r.z * uFaroDir.x, r.y - uFaroDir.y * z, z);\n" \
+    "    float cara = clamp(0.55 * n.y - 0.45 * dot(n, uFaroDir) + 0.35, 0.0, 1.0);\n" \
+    "    vFaroLuz = tinte * uFaroCol * cara;\n" \
+    "    vec3 h = w.xyz - uHalo.xyz;\n" \
+    "    vec3 halo = tinte * uHaloCol * max(1.0 - dot(h, h) * uHalo.w, 0.0);\n" \
+    "    vLuz += halo; vOscuro += halo;\n"
+
+static const char * vita_main_vert = VITA_VERT( "", "" );
+static const char * vita_main_vert_faro = VITA_VERT( VITA_FARO_DECL, VITA_FARO_MAIN );
+
+#define VITA_FRAG(RECORTE, FARO_DECL, FARO_SUMA) \
     "varying vec2 VS_OUT_texcoord;\n" \
     "varying vec3 vLuz;\n" \
     "varying vec3 vOscuro;\n" \
@@ -112,6 +141,7 @@ static const char * vita_main_vert =
     "uniform sampler2D uShadowMap;\n" \
     "uniform int uCastShadow;\n" \
     "uniform float uOpacity;\n" \
+    FARO_DECL \
     "void main() {\n" \
     "    vec4 texel = texture2D(uAlbedoTexture, VS_OUT_texcoord);\n" \
     RECORTE \
@@ -119,10 +149,20 @@ static const char * vita_main_vert =
     "    if (uCastShadow == 1 && abs(vSombra.x - 0.5) < 0.495 && abs(vSombra.y - 0.5) < 0.495 && vSombra.z <= 1.0)\n" \
     "        s = step(dot(texture2D(uShadowMap, vSombra.xy).rgb, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)), vSombra.z - 0.0012);\n" \
     "    vec3 col = texel.rgb * mix(vLuz, vOscuro, s);\n" \
+    FARO_SUMA \
     "    gl_FragColor = vec4(mix(col, vNiebla.rgb, vNiebla.a), uOpacity);\n" \
     "}\n"
-static const char * vita_main_frag = VITA_FRAG( "" );
-static const char * vita_main_frag_recorte = VITA_FRAG( "    if (texel.a < 0.5) discard;\n" );
+#define VITA_RECORTA "    if (texel.a < 0.5) discard;\n"
+#define VITA_FARO_FDECL "varying vec3 vFaro;\n" "varying vec3 vFaroLuz;\n"
+#define VITA_FARO_FSUMA \
+    "    float z = vFaro.z;\n" \
+    "    float cono = clamp(1.0 - (vFaro.x * vFaro.x + 2.0 * vFaro.y * vFaro.y) / (0.65 * z * z + 0.5), 0.0, 1.0);\n" \
+    "    float lejos = clamp(1.0 - z * (1.0 / 90.0), 0.0, 1.0);\n" \
+    "    col += texel.rgb * vFaroLuz * (cono * lejos * lejos * clamp(z * 0.35 - 0.25, 0.0, 1.0));\n"
+static const char * vita_main_frag = VITA_FRAG( "", "", "" );
+static const char * vita_main_frag_recorte = VITA_FRAG( VITA_RECORTA, "", "" );
+static const char * vita_main_frag_faro = VITA_FRAG( "", VITA_FARO_FDECL, VITA_FARO_FSUMA );
+static const char * vita_main_frag_faro_recorte = VITA_FRAG( VITA_RECORTA, VITA_FARO_FDECL, VITA_FARO_FSUMA );
 
 /* cielo: degradado y sol, sin nubes volumetricas (28 pasos de ruido por pixel: imposible en la Vita) */
 static const char * vita_sky_frag =
@@ -305,7 +345,7 @@ void __wrap_glShaderSource( GLuint s, GLsizei n, const GLchar * const * str, con
                 Atr * a = atr_de( s, 1 );                                                       /* vertex del PBR */
                 static const char * nom[ 3 ] = { "position", "normal", "texcoord" };
                 for ( a->n = 0; a->n < 3; a->n++ ) { a->loc[ a->n ] = a->n; snprintf( a->nom[ a->n ], 48, "%s", nom[ a->n ] ); }
-                t = strdup( vita_main_vert );
+                t = strdup( strstr( src, "VITA_FARO" ) ? vita_main_vert_faro : vita_main_vert );
             }
             else if ( vertex && strstr( src, "gl_Position = uLightSpaceMatrix * uModel * vec4(position, 1.0);" ) ) {
                 Atr * a = atr_de( s, 1 ); a->n = 1; a->loc[ 0 ] = 0; snprintf( a->nom[ 0 ], 48, "position" );
@@ -315,6 +355,7 @@ void __wrap_glShaderSource( GLuint s, GLsizei n, const GLchar * const * str, con
             else if ( !vertex && strstr( src, "uBiomeSnow" ) && strstr( src, "uAlbedoTexture" ) ) {   /* el PBR */
                 FILE * f = fopen( "ux0:data/bennugd2/rojo", "r" );
                 if ( f ) { fclose( f ); t = strdup( "void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n" ); }
+                else if ( strstr( src, "VITA_FARO" ) ) t = strdup( strstr( src, "VITA_RECORTE" ) ? vita_main_frag_faro_recorte : vita_main_frag_faro );
                 else t = strdup( strstr( src, "VITA_RECORTE" ) ? vita_main_frag_recorte : vita_main_frag );
             }
             else if ( !vertex && strstr( src, "uCloudAmt" ) && strstr( src, "uPanorama" ) ) t = strdup( vita_sky_frag );
