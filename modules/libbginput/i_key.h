@@ -52,7 +52,7 @@
     typedef int (* HOTKEY_CALLBACK) (SDL_Keysym);
 
     #ifndef __LIBBGINPUT
-    extern DLLIMPORT void hotkey_add(int mod, int scancode, HOTKEY_CALLBACK callback);
+    extern DLLIMPORT void hotkey_add(int64_t mod, int64_t scancode, HOTKEY_CALLBACK callback);
     #endif
 
     extern void process_key_events();

@@ -176,6 +176,12 @@ static void parseElement(int64_t joy, const char *szGameButton, const char *szJo
     if (*szJoystickButton == '+' || *szJoystickButton == '-') {
         half_axis_in = *szJoystickButton++;
     }
+#ifdef __vita__
+    /* PS Vita: los gatillos (solo existen en la PS TV) valen 0 en reposo, pero la tabla de SDL los da como eje
+       completo -> salian a media carrera (16383) sin tocarlos. Se leen como medio eje (0..max). */
+    if (!half_axis_in && axis != SDL_CONTROLLER_AXIS_INVALID &&
+        (axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) half_axis_in = '+';
+#endif
 
     if (szJoystickButton[strlen(szJoystickButton) - 1] == '~') {
         invert_in = 1;

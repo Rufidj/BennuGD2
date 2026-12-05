@@ -447,6 +447,7 @@ static const char * sub_lang( AVFormatContext * f, int stream, char * buf, size_
 static int g_use_gpu = 1;                      /* VIDEO_USE_GPU                                 */
 static int g_use_plane = 1;                    /* VIDEO_USE_PLANE (LG webOS: the TV's one video plane; previews and logos give it up) */
 static int g_use_hw = 1;                       /* VIDEO_USE_HW (console decoder, PS5)            */
+static int g_use_audio = 1;                    /* VIDEO_USE_AUDIO: 0 = videos are opened without their sound */
 static int g_pc_hw = 1;                        /* LIBMOD_VIDEO_PC_HW=0: en el PC, sin hardware  */
 static int g_fake_hw = 0;                      /* PC test: LIBMOD_VIDEO_FAKE_HW=1 (NV12/P010 via swscale) */
 static Uint32 g_yuv_prog = 0;                  /* shared program, 0 = not built / failed        */
@@ -1399,7 +1400,7 @@ static int64_t video_open_internal( const char * path, const char * headers ) {
     vtrace( "video_open: stream info done (%u ms)", SDL_GetTicks() - g_open_t0 );
 
     v->vstream = av_find_best_stream( v->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0 );
-    v->astream = av_find_best_stream( v->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0 );
+    v->astream = g_use_audio ? av_find_best_stream( v->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0 ) : -1;
     if ( v->vstream < 0 ) {
         if ( v->astream < 0 ) { fprintf( stderr, "VIDEO_OPEN: %s has no video or audio stream\n", path ); goto fail; }
         v->audio_only = 1;                              /* a music file: no picture, only sound (and the visualiser data) */
@@ -1407,7 +1408,7 @@ static int64_t video_open_internal( const char * path, const char * headers ) {
 
     /* every audio track (VIDEO_AUDIO_TRACKS/_LANG/_SELECT); v->astream above is just the
        "best" one av_find_best_stream picked as the initial default */
-    for ( unsigned i = 0; i < v->fmt->nb_streams && v->naudio < MAX_ATRACKS; i++ )
+    for ( unsigned i = 0; i < v->fmt->nb_streams && v->naudio < MAX_ATRACKS && g_use_audio; i++ )
         if ( v->fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO )
             v->audio_stream[v->naudio++] = i;
 
@@ -1710,6 +1711,8 @@ int64_t libmod_video_open_h( INSTANCE * my, int64_t * params ) {
 }
 
 /* VIDEO_USE_GPU(enable): colour conversion on the GPU for videos opened afterwards (default 1) */
+/* VIDEO_USE_AUDIO(enable): 0 = videos opened afterwards are silent and leave the program's music alone (screens inside a game) */
+int64_t libmod_video_use_audio( INSTANCE * my, int64_t * params ) { g_use_audio = params[0] ? 1 : 0; return g_use_audio; }
 int64_t libmod_video_use_gpu( INSTANCE * my, int64_t * params ) { g_use_gpu = params[0] ? 1 : 0; return g_use_gpu; }
 /* VIDEO_FRAMES(handle): pictures shown so far (late ones are dropped to keep the clock) */
 int64_t libmod_video_frames( INSTANCE * my, int64_t * params ) { VIDEO * v = vid_get( params[0] ); return v ? v->shown_count : 0; }

@@ -72,6 +72,10 @@ int64_t system_paused = 0;
 /* --------------------------------------------------------------------------- */
 
 /* os versions */
+#ifdef __EMSCRIPTEN__
+#define _OS_ID          OS_WEB
+#endif
+
 #ifdef _WIN32 // _WIN64
 #define _OS_ID          OS_WIN32
 #endif
@@ -143,6 +147,11 @@ int64_t system_paused = 0;
 #ifdef TARGET_IOS
 #undef _OS_ID
 #define _OS_ID          OS_IOS
+#endif
+
+#ifdef __vita__
+#undef _OS_ID
+#define _OS_ID          OS_VITA
 #endif
 
 #ifdef __SWITCH__

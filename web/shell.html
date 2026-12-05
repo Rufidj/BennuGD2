@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>BennuGD2 Web</title>
+<style>html,body{margin:0;background:#000;color:#ccc;font:14px sans-serif;height:100%} #c{display:flex;align-items:center;justify-content:center;height:100%}canvas{max-width:100vw;max-height:100vh;outline:none} #log{display:none} .carga{position:fixed;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 35%,#2b3f73 0,#141b33 55%,#080a14 100%);transition:opacity .4s} .carga.fuera{opacity:0;pointer-events:none} .caja{width:min(560px,86vw);text-align:center} .caja h1{margin:0 0 6px;font:italic 900 clamp(34px,8vw,68px)/1.05 system-ui,sans-serif;letter-spacing:2px;text-transform:uppercase;color:#ffd23f;text-shadow:0 4px 0 #b3541e,0 10px 24px #000a} .caja p{margin:0;color:#aab4d6;font:15px system-ui,sans-serif} .barra{position:relative;height:26px;margin:30px 0 12px;border-radius:13px;background:#05070f;box-shadow:inset 0 2px 6px #000,0 0 0 2px #ffffff22;overflow:hidden} .relleno{height:100%;width:0;border-radius:13px;background:repeating-linear-gradient(-45deg,#ffffff38 0 10px,transparent 10px 20px),linear-gradient(90deg,#ff7a18,#ffd23f);background-size:28px 28px,100% 100%;animation:rayas .7s linear infinite;transition:width .25s linear} .barra.espera .relleno{width:35%!important;transition:none;animation:rayas .7s linear infinite,vaiven 1.3s ease-in-out infinite alternate} .barra.fallo .relleno{width:100%!important;background:#c8362b;animation:none} .datos{display:flex;justify-content:space-between;color:#dde3f7;font:bold 14px system-ui,sans-serif;font-variant-numeric:tabular-nums;min-height:18px} @keyframes rayas{to{background-position:28px 0,0 0}} @keyframes vaiven{from{margin-left:0}to{margin-left:65%}} button{position:fixed;z-index:2;font:bold 16px sans-serif;padding:10px 18px;border:0;border-radius:8px;cursor:pointer} #jugar{position:static;display:none;margin:26px auto 0;padding:15px 56px;font:900 22px system-ui,sans-serif;text-transform:uppercase;letter-spacing:2px;color:#2a1600;background:linear-gradient(#ffe27a,#ffb020);border-radius:40px;box-shadow:0 5px 0 #b3541e,0 12px 28px #0009} #jugar:hover{filter:brightness(1.08)} #jugar:active{translate:0 3px;box-shadow:0 2px 0 #b3541e} #grande{right:8px;bottom:8px;background:#333;color:#ddd} :fullscreen canvas{width:100vw!important;height:100vh!important;object-fit:contain}</style></head>
+<body><div id="carga" class="carga"><div class="caja"><h1 id="titulo">BennuGD2</h1><p id="st">Preparando el motor...</p><div id="barra" class="barra espera"><div id="relleno" class="relleno"></div></div><div class="datos"><span id="mb"></span><span id="pct"></span></div><button id="jugar">Jugar</button></div></div><button id="grande">Pantalla completa</button><div id="c"><canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas></div><pre id="log"></pre>
+<script>
+var q = new URLSearchParams(location.search);
+var Module = {
+  bgdRed: q.get('red') || '',                       /* otro puente: ?red=wss://servidor/red */
+  preRun: [function(){ (q.get('env') || '').split(';').forEach(function(p){ var i = p.indexOf('='); if (i > 0) Module.ENV[p.slice(0, i)] = p.slice(i + 1); }); }],
+  canvas: document.getElementById('canvas'), noInitialRun: true, thisProgram: 'bgdi',
+  print: function(t){ console.log(t); document.getElementById('log').textContent += t + "\n"; },
+  printErr: function(t){ console.warn(t); document.getElementById('log').textContent += t + "\n"; },
+  setStatus: function(){},                          /* los avisos propios de Emscripten no se ensenan */
+  onAbort: function(){ fallo('El motor se ha detenido'); },
+  onRuntimeInitialized: async function(){
+    try { await cargar(); } catch (e) { fallo('Error al cargar: ' + e.message); console.error(e); return; }
+    var panel = $('carga');
+    var arrancar = function(){ panel.classList.add('fuera'); setTimeout(function(){ panel.style.display = 'none'; }, 450); Module.canvas.focus(); Module.callMain([dcb].concat(args)); };
+    if (q.has('auto')) { arrancar(); return; }             /* ?auto: sin boton (pruebas) */
+    $('st').textContent = 'Todo listo'; var b = $('jugar'); b.style.display = 'block'; b.focus();
+    b.onclick = function(){ b.disabled = true; arrancar(); };
+  }
+};
+function $(id){ return document.getElementById(id); }
+function titular(t){ if (t) { $('titulo').textContent = t; document.title = t; } }
+function fallo(t){ $('carga').style.display = ''; $('carga').classList.remove('fuera'); $('st').textContent = t; $('barra').className = 'barra fallo'; }
+function progreso(hecho, total){
+  var p = total ? Math.min(100, hecho * 100 / total) : 0;
+  $('relleno').style.width = p + '%'; $('pct').textContent = Math.floor(p) + ' %';
+  $('mb').textContent = (hecho / 1048576).toFixed(0) + ' / ' + (total / 1048576).toFixed(0) + ' MB';
+}
+document.getElementById('grande').onclick = function(){ this.blur(); document.getElementById('c').requestFullscreen(); Module.canvas.focus(); };
+var dcb, args = (q.get('args') || '').split(' ').filter(Boolean);
+async function bajar(url){ var r = await fetch(url); if (!r.ok) throw new Error('No se encuentra ' + url); return r; }
+function carpetas(ruta){ var p = ''; ruta.split('/').slice(0, -1).forEach(function(d){ p += '/' + d; try { Module.FS.mkdir(p); } catch (e) {} }); }
+async function cargar(){
+  var FS = Module.FS;
+  /* partida y opciones (SDL_GetPrefPath cae en /libsdl): se guardan en el navegador */
+  try { FS.mkdir('/libsdl'); FS.mount(FS.filesystems.IDBFS, {}, '/libsdl'); await new Promise(function(ok){ FS.syncfs(true, ok); });
+        var ocupado = false; setInterval(function(){ if (ocupado) return; ocupado = true; FS.syncfs(false, function(){ ocupado = false; }); }, 3000); }
+  catch (e) { console.warn('sin guardado: ' + e); }
+  FS.mkdir('/game');
+  var carpeta = q.get('juego') || (!q.get('game') && window.bgdJuego), base = '', ficheros;   /* bgdJuego: lo pone preparar_pages.sh */
+  if (carpeta) { var m = await (await bajar(carpeta + '/manifest.json')).json(); base = carpeta + '/'; ficheros = m.ficheros; dcb = m.dcb; titular(q.get('titulo') || m.titulo || carpeta); }
+  else { dcb = q.get('game') || 'hola.dcb'; ficheros = [[dcb, 0]]; titular(q.get('titulo')); }
+  var total = ficheros.reduce(function(t, f){ return t + f[1]; }, 0), hecho = 0, i = 0, t0 = performance.now();
+  $('st').textContent = 'Cargando el juego...';
+  if (total) { $('barra').className = 'barra'; progreso(0, total); }
+  /* se cuenta segun llegan los trozos: con ficheros de 40 MB, contar por fichero dejaria la barra parada */
+  async function recibir(r){
+    if (!r.body) return new Uint8Array(await r.arrayBuffer());
+    var lector = r.body.getReader(), trozos = [], n = 0;
+    for (;;) { var x = await lector.read(); if (x.done) break; trozos.push(x.value); n += x.value.length; hecho += x.value.length; if (total) progreso(hecho, total); }
+    var todo = new Uint8Array(n), p = 0; trozos.forEach(function(t){ todo.set(t, p); p += t.length; }); return todo;
+  }
+  async function uno(){
+    while (i < ficheros.length) {
+      var f = ficheros[i++], datos = await recibir(await bajar(base + f[0].split('/').map(encodeURIComponent).join('/')));
+      carpetas('/game/' + f[0]); FS.writeFile('/game/' + f[0], datos, { canOwn: true });
+    }
+  }
+  await Promise.all([uno(), uno(), uno(), uno(), uno(), uno()]);
+  if (total) progreso(total, total);
+  console.log('datos cargados en ' + Math.round(performance.now() - t0) + ' ms: ' + ficheros.length + ' ficheros, ' + Math.round(total / 1048576) + ' MB');
+  FS.chdir('/game');
+}
+</script>
+{{{ SCRIPT }}}
+</body></html>

@@ -244,6 +244,9 @@ int gr_set_mode( int width, int height, int flags ) {
     waitvsync = 0;
     fullscreen = 0;
 #else
+#ifdef __EMSCRIPTEN__
+    flags &= ~MODE_FULLSCREEN;      /* en el navegador la pantalla completa la pone la pagina (necesita un gesto del usuario) */
+#endif
     fullscreen = ( flags & MODE_FULLSCREEN ) ? 1 : 0 ;
     grab_input = ( flags & MODE_GRAB_INPUT ) ? 1 : 0 ;
     frameless = ( flags & MODE_FRAMELESS ) ? 1 : 0 ;
@@ -273,13 +276,17 @@ int gr_set_mode( int width, int height, int flags ) {
      * the game's own resolution is scaled into it below. */
     scale_resolution = 1920L * 10000L + 1080L;
 #endif
+#ifdef __vita__
+    /* PS Vita: la pantalla es siempre 960x544; el juego dibuja a su resolucion y se escala dentro */
+    scale_resolution = 960L * 10000L + 544L;
+#endif
 
     if ( scale_resolution != -1 ) {
         renderer_width  = ( int ) scale_resolution / 10000L ;
         renderer_height = ( int ) scale_resolution % 10000L ;
     }
 
-#if !defined(__WEBOS__) && !defined(__PROSPERO__) && !defined(__ANDROID__) && !defined(PS3_PPU) && !defined(__SWITCH__)
+#if !defined(__WEBOS__) && !defined(__PROSPERO__) && !defined(__ANDROID__) && !defined(PS3_PPU) && !defined(__SWITCH__) && !defined(__vita__)
     /* A window bigger than the desktop (a 1920x1080 program on a 1366x768 screen) would come out cropped on every side and
        with the panel on top of it: it is shrunk to fit the usable area, keeping its proportions. The program keeps drawing at
        its own resolution (it is scaled to the window, like when the user resizes it). */

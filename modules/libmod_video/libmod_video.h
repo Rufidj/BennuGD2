@@ -74,6 +74,7 @@ extern int64_t libmod_video_position( INSTANCE * my, int64_t * params );
 extern int64_t libmod_video_is_playing( INSTANCE * my, int64_t * params );
 extern int64_t libmod_video_is_finished( INSTANCE * my, int64_t * params );
 extern int64_t libmod_video_use_gpu( INSTANCE * my, int64_t * params );
+extern int64_t libmod_video_use_audio( INSTANCE * my, int64_t * params );
 extern int64_t libmod_video_frames( INSTANCE * my, int64_t * params );
 extern int64_t libmod_video_use_hw( INSTANCE * my, int64_t * params );
 extern int64_t libmod_video_use_plane( INSTANCE * my, int64_t * params );

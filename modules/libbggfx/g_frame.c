@@ -209,7 +209,7 @@ void gr_wait_frame() {
 
 /* --------------------------------------------------------------------------- */
 
-#ifdef __PROSPERO__
+#if defined(__PROSPERO__) || defined(__vita__)
 #include <time.h>
 /* PS5 bring-up profiling: where does one 2D frame go? Printed every 120 frames. */
 static double gp_now( void ) { struct timespec t; clock_gettime( CLOCK_MONOTONIC, &t ); return ( double ) t.tv_sec * 1000.0 + ( double ) t.tv_nsec / 1e6; }

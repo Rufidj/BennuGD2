@@ -63,6 +63,8 @@
 #define OS_SWITCH               1004
 #define OS_PS3                  1005
 #define OS_PS5                  1006
+#define OS_WEB                  1007
+#define OS_VITA                 1008
 
 #endif
 

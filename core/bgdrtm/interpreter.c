@@ -1020,10 +1020,12 @@ case case_value: \
 
             /* Convert */
 
+/* Se pasa SIEMPRE por int64_t: convertir un decimal negativo directamente a un entero sin signo es comportamiento indefinido en C.
+   En x86 "da la vuelta" (y funciona de casualidad), pero en WebAssembly se satura a 0: sin(-65000.0) daba 0 y cos 1 en la web. */
 #define OP_CVTF2I(case_value, ctype_from, ctype_to) \
 case case_value: \
 { \
-    r->stack_ptr[-pc[1] - 1] = ( ctype_to ) *_STACK_FPTR( ctype_from, &( r->stack_ptr[-pc[1] - 1] ) ); \
+    r->stack_ptr[-pc[1] - 1] = ( ctype_to ) ( int64_t ) *_STACK_FPTR( ctype_from, &( r->stack_ptr[-pc[1] - 1] ) ); \
     pc += 2; \
     break; \
 }

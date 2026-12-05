@@ -71,6 +71,8 @@ static struct {
     { "OS_ANDROID"              , TYPE_QWORD,   OS_ANDROID          },
     { "OS_IOS"                  , TYPE_QWORD,   OS_IOS              },
     { "OS_SWITCH"               , TYPE_QWORD,   OS_SWITCH           },
+    { "OS_WEB"                  , TYPE_QWORD,   OS_WEB              },
+    { "OS_VITA"                 , TYPE_QWORD,   OS_VITA             },
     { "OS_PS3"                  , TYPE_QWORD,   OS_PS3              },
 
     { "MIN_INT64"               , TYPE_INT,     INT64_MIN           },

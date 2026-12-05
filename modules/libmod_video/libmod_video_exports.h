@@ -26,6 +26,7 @@ DLSYSFUNCS __bgdexport( libmod_video, functions_exports )[] = {
     FUNC( "VIDEO_VOLUME"      , "II"  , TYPE_INT, libmod_video_volume      ),
 
     FUNC( "VIDEO_USE_GPU"     , "I"   , TYPE_INT, libmod_video_use_gpu     ),
+    FUNC( "VIDEO_USE_AUDIO"   , "I"   , TYPE_INT, libmod_video_use_audio   ),
     FUNC( "VIDEO_GPU"         , "I"   , TYPE_INT, libmod_video_gpu         ),
     FUNC( "VIDEO_FRAMES"      , "I"   , TYPE_INT, libmod_video_frames      ),
     FUNC( "VIDEO_USE_HW"      , "I"   , TYPE_INT, libmod_video_use_hw      ),
