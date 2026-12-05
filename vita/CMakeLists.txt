@@ -17,7 +17,8 @@ set(VITA_MODULES libbggfx libbginput libbgload libbgsound libsdlhandler
     libmod_debug libmod_gfx libmod_input libmod_misc libmod_sound libmod_3d libmod_net)
 
 # -fno-short-enums: en ARM EABI un enum ocupa lo justo (1 byte); el .dcb (y bgdc) los espera de 4 bytes
-add_compile_options(-O2 -fno-strict-aliasing -mcpu=cortex-a9 -mfpu=neon -fno-short-enums
+# -O3: el juego va limitado por CPU. -fno-optimize-sibling-calls en TODO: ver la comprobacion de vita/build.sh
+add_compile_options(-O3 -fno-optimize-sibling-calls -fno-strict-aliasing -mcpu=cortex-a9 -mfpu=neon -fno-short-enums
     "$<$<COMPILE_LANGUAGE:C>:-Wno-incompatible-pointer-types;-Wno-int-conversion;-Wno-implicit-function-declaration;-include;${CMAKE_CURRENT_SOURCE_DIR}/include/vita_compat.h>")
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-include;${CMAKE_CURRENT_SOURCE_DIR}/include/vita_jolt_compat.h>")
 add_compile_definitions(__STATIC__ USE_SDL2_GPU=1 VERSION="2.0.0" __vita__ BGD_VITA)
@@ -110,4 +111,5 @@ target_link_libraries(bgdi -Wl,--start-group ${MODLIBS} bgdrtm sdlgpu -Wl,--end-
     SceIofilemgr_stub SceCommonDialog_stub SceTouch_stub SceHid_stub SceMotion_stub ScePower_stub SceProcessmgr_stub
     SceNet_stub SceNetCtl_stub SceLibKernel_stub SceRtc_stub SceIme_stub SceVshBridge_stub
     stdc++ m)
-target_link_options(bgdi PRIVATE -Wl,--wrap=calloc -Wl,--wrap=printf -Wl,--wrap=vprintf -Wl,--wrap=puts -Wl,--wrap=putchar -Wl,--wrap=glShaderSource -Wl,--wrap=glCompileShader -Wl,--wrap=glAttachShader -Wl,--wrap=glLinkProgram -Wl,--wrap=vglSwapBuffers -Wl,--wrap=g3d_char_update -Wl,--wrap=_write_r -Wl,--wrap=glDrawArrays -Wl,--wrap=glDrawElements -Wl,--wrap=glClear -Wl,--wrap=glBindFramebuffer -Wl,--wrap=glFinish -Wl,--wrap=glReadPixels -Wl,--wrap=glTexImage2D -Wl,--wrap=glTexSubImage2D -Wl,--wrap=glBufferData -Wl,--wrap=glBufferSubData -Wl,--wrap=sceGxmBeginScene -Wl,--wrap=sceGxmFinish -Wl,--wrap=sceGxmNotificationWait -Wl,--wrap=sceGxmDisplayQueueAddEntry -Wl,--wrap=SDL_Delay -Wl,--wrap=g3d_model_animate -Wl,--wrap=g3d_model_pose_apply -Wl,--wrap=g3d_model_animate_blend -Wl,--wrap=g3d_weather_frame -Wl,--wrap=g3d_renderer_shadow_pass)
+# --pic-veneer: cuando un salto no llega (ejecutable > 4 MB) ld mete un trampolin; que sea relativo y no una direccion fija
+target_link_options(bgdi PRIVATE -Wl,--pic-veneer -Wl,--wrap=calloc -Wl,--wrap=printf -Wl,--wrap=vprintf -Wl,--wrap=puts -Wl,--wrap=putchar -Wl,--wrap=glShaderSource -Wl,--wrap=glCompileShader -Wl,--wrap=glAttachShader -Wl,--wrap=glLinkProgram -Wl,--wrap=vglSwapBuffers -Wl,--wrap=g3d_char_update -Wl,--wrap=_write_r -Wl,--wrap=glDrawArrays -Wl,--wrap=glDrawElements -Wl,--wrap=glClear -Wl,--wrap=glBindFramebuffer -Wl,--wrap=glFinish -Wl,--wrap=glReadPixels -Wl,--wrap=glTexImage2D -Wl,--wrap=glTexSubImage2D -Wl,--wrap=glBufferData -Wl,--wrap=glBufferSubData -Wl,--wrap=sceGxmBeginScene -Wl,--wrap=sceGxmFinish -Wl,--wrap=sceGxmNotificationWait -Wl,--wrap=sceGxmDisplayQueueAddEntry -Wl,--wrap=SDL_Delay -Wl,--wrap=g3d_model_animate -Wl,--wrap=g3d_model_pose_apply -Wl,--wrap=g3d_model_animate_blend -Wl,--wrap=g3d_weather_frame -Wl,--wrap=g3d_renderer_shadow_pass)
