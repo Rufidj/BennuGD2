@@ -223,6 +223,29 @@ void gr_set_caption( char * title ) {
 #define BGD_FS_DESKTOP GPU_FALSE
 #endif
 extern int gfx_dev_cfg( const char *key, int def );
+#ifdef G3D_HAVE_VULKAN
+#include "g_rhi.h"
+void g_gpu_rhi_register( void );
+int g_gpu_rhi_active( void );
+
+/* Con que se dibuja: BGD_BACKEND=vulkan | opengl (G3D_BACKEND es el nombre antiguo, el que usaba libmod_3d). Sin nada se usa
+   BGD_BACKEND_DEFECTO_VULKAN (por ahora OpenGL en PC). El build de PS5 con Vulkan no tiene OpenGL: siempre Vulkan. */
+#ifndef BGD_BACKEND_DEFECTO_VULKAN
+#define BGD_BACKEND_DEFECTO_VULKAN 0
+#endif
+int gr_backend_vulkan_wanted( void ) {
+#ifdef G3D_VK_PS5
+    return 1;
+#else
+    const char * be = getenv( "BGD_BACKEND" );
+    if ( !be || !*be ) be = getenv( "G3D_BACKEND" );
+    if ( be && ( !strcmp( be, "vulkan" ) || !strcmp( be, "vk" ) ) ) return 1;
+    if ( be && ( !strcmp( be, "opengl" ) || !strcmp( be, "gl" ) ) ) return 0;
+    return BGD_BACKEND_DEFECTO_VULKAN;
+#endif
+}
+#endif
+
 int gr_set_mode( int width, int height, int flags ) {
     char * e;
     SDL_DisplayMode current;
@@ -396,13 +419,14 @@ int gr_set_mode( int width, int height, int flags ) {
         SDL_GL_SetAttribute( SDL_GL_ALPHA_SIZE, 8 );   /* the TV shows its hardware video plane through the window where it is transparent */
 #endif
         GVID_DBG("before GPU_Init");
-#ifdef G3D_VK_PS5
-#define G3D_VK_FORCED 1
+#ifdef G3D_HAVE_VULKAN
+        /* Vulkan: el renderer de sdl-gpu sobre el RHI (vulkan/g_gpu_vk.c) va el primero y crea su ventana sin contexto GL; si
+           Vulkan no arranca, sdl-gpu sigue con los renderers OpenGL de siempre (que ponen ellos SDL_WINDOW_OPENGL). */
+        if ( gr_backend_vulkan_wanted() ) { g_gpu_rhi_register(); sdl_flags &= ~SDL_WINDOW_OPENGL; }
+        else sdl_flags |= SDL_WINDOW_OPENGL;
 #else
-#define G3D_VK_FORCED 0
+        sdl_flags |= SDL_WINDOW_OPENGL;
 #endif
-        /* G3D_BACKEND=vulkan: libmod_3d registra un renderer de sdl-gpu sobre su RHI; la ventana la crea el, sin contexto GL */
-        { const char *be = getenv( "G3D_BACKEND" ); if ( ( be && !strcmp( be, "vulkan" ) ) || G3D_VK_FORCED ) sdl_flags &= ~SDL_WINDOW_OPENGL; else sdl_flags |= SDL_WINDOW_OPENGL; }
         gRenderer = GPU_Init( renderer_width, renderer_height, sdl_flags );
         GVID_DBG("after GPU_Init");
         if( gRenderer == NULL ) return -1;
@@ -412,11 +436,19 @@ int gr_set_mode( int width, int height, int flags ) {
         gr_set_caption( apptitle );
         GVID_DBG("after gr_set_caption");
 
+#ifdef G3D_HAVE_VULKAN
+        if ( g_gpu_rhi_active() ) {
+            gMaxTextureSize = ( int64_t ) rhi_vk_max_texture_size();      /* sin contexto GL: glGetIntegerv daria 0 */
+            printf( "Video: Vulkan (%s)\n", rhi_vk_device_name() );
+        } else
+#endif
+        {
         GLint params = 0;
         GVID_DBG("before glGetIntegerv");
         glGetIntegerv( GL_MAX_TEXTURE_SIZE, &params );
         GVID_DBG("after glGetIntegerv");
         gMaxTextureSize = ( int64_t ) params;
+        }
 
     } else {
 #ifdef __ANDROID__
@@ -439,6 +471,9 @@ int gr_set_mode( int width, int height, int flags ) {
         SDL_SetWindowGrab( gWindow, grab_input ? SDL_TRUE : SDL_FALSE );
     }
 
+#ifdef G3D_HAVE_VULKAN
+    if ( g_gpu_rhi_active() ) ; else                    /* Vulkan: la sincronia la lleva la swapchain (FIFO) */
+#endif
     if ( gfx_dev_cfg( "swap", -9 ) != -9 ) {
         SDL_GL_SetSwapInterval( gfx_dev_cfg( "swap", 0 ) );   /* test override */
     } else if ( waitvsync ) {

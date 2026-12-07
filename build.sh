@@ -582,6 +582,10 @@ build_target() {
     echo "### Building BennuGD ($TARGET) ###"
     mkdir -p build/$TARGET 2>/dev/null
     cd build/$TARGET
+    # Backend Vulkan (RHI de libbggfx) en PC: se carga en ejecucion y sin el se usa OpenGL. BGD_VULKAN=0 lo quita del build.
+    case "$TARGET" in
+        linux-gnu|x86_64-w64-mingw32|i686-w64-mingw32) [ "$BGD_VULKAN" != "0" ] && MISC_FLAGS+=" -DG3D_VULKAN=ON" ;;
+    esac
     cmake ../.. $DEBUG ${CMAKE_CXX_COMPILER} -DTARGET=${TARGET} -DINCLUDE_DIRECTORIES="${INCLUDE_DIRECTORIES}" -DCMAKE_BUILD_TYPE=$BUILD_TYPE $CMAKE_EXTRA $VERBOSE -DEXTRA_CFLAGS="$EXTRA_CFLAGS" $MISC_FLAGS -DLIBRARY_BUILD_TYPE=$LIBRARY_BUILD_TYPE -DSTDLIBSFLAGS="${STDLIBSFLAGS}"
     if grep -q "CMAKE_GENERATOR:INTERNAL=Ninja" CMakeCache.txt; then
         ninja

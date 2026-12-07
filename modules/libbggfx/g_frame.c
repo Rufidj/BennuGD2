@@ -264,7 +264,9 @@ int gfx_dev_cfg( const char *key, int def ) {
 extern void gr_clip_reset( void );
 extern void glFinish( void );
 extern void glGetIntegerv( unsigned int, int * );
+#ifndef _WIN32   /* en Windows opengl32.dll no exporta glBindFramebuffer (GL 3): el diagnostico readpx no existe alli */
 extern void glBindFramebuffer( unsigned int, unsigned int );
+#endif
 extern void glReadPixels( int, int, int, int, unsigned int, unsigned int, void * );
 extern unsigned int glGetError( void );
 #define GLint int
@@ -357,6 +359,7 @@ void gr_draw_frame() {
     SDL_RenderSetClipRect( gRenderer, NULL );
 #endif
 #ifdef USE_SDL2_GPU
+#ifndef _WIN32
     if ( gfx_dev_cfg( "readpx", 0 ) ) {   /* diagnostico: valores de pixeles del framebuffer 0 antes de presentar */
         static int rpn = 0;
         if ( rpn < 6 || rpn % 240 == 0 ) {
@@ -371,6 +374,7 @@ void gr_draw_frame() {
         }
         rpn++;
     }
+#endif
     if ( gfx_dev_cfg( "finish", 0 ) ) glFinish();   /* test: present only after the GPU completed the frame */
     {   /* BGD_SHOT=N: guarda /tmp/shot_<k>.bmp cada N fotogramas (hasta 12) con lo que se ha dibujado (diagnostico sin captura de pantalla) */
         static int shot_every = -1, shot_frame = 0, shot_n = 0;
