@@ -49,10 +49,11 @@ unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
 int bgdi_main( int argc, char * argv[] );
 
-/* pruebas: con CAPTURA=n en args.txt, cada n segundos el juego vuelca su imagen a ux0:data/bennugd2/capNN.raw (960x544 RGBA,
+/* pruebas: con CAPTURA=n en args.txt, cada n segundos el juego vuelca su imagen a ux0:data/bennugd2/capNN.raw (RGBA al tamano de la pantalla,
    de abajo arriba). Asi no hay que capturar la pantalla del PC donde corre el emulador. */
 #include <psp2/kernel/threadmgr.h>
 
+static int pantalla_w = 960, pantalla_h = 544;
 void __real_vglSwapBuffers( GLboolean sync );
 double medir_antes_de_presentar( void );
 void medir_tras_presentar( double gpu_ms, double swap_ms );
@@ -75,11 +76,12 @@ void __wrap_vglSwapBuffers( GLboolean sync ) {
     static int cada = -1, n = 0; static uint64_t prox = 0;
     if ( cada < 0 ) { const char * e = getenv( "CAPTURA" ); cada = e ? atoi( e ) : 0; prox = sceKernelGetProcessTimeWide() + cada * 1000000ULL; }
     if ( cada > 0 && n < 20 && sceKernelGetProcessTimeWide() >= prox ) {
-        unsigned char * p = malloc( 960 * 544 * 4 );
+        size_t tam = ( size_t ) pantalla_w * pantalla_h * 4;
+        unsigned char * p = malloc( tam );
         if ( p ) {
             char nom[ 64 ]; snprintf( nom, sizeof nom, "ux0:data/bennugd2/cap%02d.raw", n++ );
-            glReadPixels( 0, 0, 960, 544, GL_RGBA, GL_UNSIGNED_BYTE, p );
-            FILE * f = fopen( nom, "wb" ); if ( f ) { fwrite( p, 1, 960 * 544 * 4, f ); fclose( f ); }
+            glReadPixels( 0, 0, pantalla_w, pantalla_h, GL_RGBA, GL_UNSIGNED_BYTE, p );
+            FILE * f = fopen( nom, "wb" ); if ( f ) { fwrite( p, 1, tam, f ); fclose( f ); }
             free( p );
         }
         prox += cada * 1000000ULL;
@@ -124,7 +126,10 @@ int main( int argc, char * argv[] ) {
     /* vitaGL: pantalla de 960x544 a 32 bits; deja 16 MB de RAM sin tocar para el sistema */
     /* sin antialias: con MSAA x4 la GPU no llega (medido en consola). ux0:data/bennugd2/conmsaa lo activa (para comparar) */
     FILE * sm = fopen( "ux0:data/bennugd2/conmsaa", "r" ); if ( sm ) fclose( sm );
-    vglInitExtended( 0, 960, 544, 16 * 1024 * 1024, sm ? SCE_GXM_MULTISAMPLE_4X : SCE_GXM_MULTISAMPLE_NONE );
+    /* ux0:data/bennugd2/res720 (lo puede crear el juego): pantalla de 720x408, que la consola amplia. Casi la mitad de pixeles. */
+    FILE * rl = fopen( "ux0:data/bennugd2/res720", "r" ); if ( rl ) { fclose( rl ); pantalla_w = 720; pantalla_h = 408; setenv( "VITA_PANTALLA", "7200408", 1 ); }
+    printf( "PANTALLA %dx%d\n", pantalla_w, pantalla_h );
+    vglInitExtended( 0, pantalla_w, pantalla_h, 16 * 1024 * 1024, sm ? SCE_GXM_MULTISAMPLE_4X : SCE_GXM_MULTISAMPLE_NONE );
     memoria( "tras vitaGL" );
     vglSetupRuntimeShaderCompiler( SHARK_OPT_UNSAFE, SHARK_ENABLE, SHARK_ENABLE, SHARK_ENABLE );
 

@@ -15,7 +15,7 @@ OUT="$BP/apps/bennugd2/libs"
 [ -d "$SDK" ] || { echo "missing $SDK (run the boilerplate's dependency setup first)" >&2; exit 2; }
 mkdir -p "$OUT"
 WORK="$(mktemp -d)"
-for src in ps5_runtime_gaps.c ps5_net_shim.c; do
+for src in ps5_runtime_gaps.c ps5_net_shim.c ps5_locale_stubs.c; do
   PS5_PAYLOAD_SDK="$SDK" PS5_CLANG="${PS5_CLANG:-$(command -v clang-18 || command -v clang)}" USE_CCACHE=0 \
     sh "$BP/tooling/prospero-clang18" -std=c11 -O2 -c "$HERE/$src" -o "$WORK/$(basename "$src" .c).o"
 done

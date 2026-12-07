@@ -275,10 +275,16 @@ int gr_set_mode( int width, int height, int flags ) {
     /* ps5-g19 only creates one fixed-size window per build (1920x1080 here);
      * the game's own resolution is scaled into it below. */
     scale_resolution = 1920L * 10000L + 1080L;
+    /* backend Vulkan: la salida la elige G3D_PS5_RES (p. ej. 3840x2160) y el juego se escala a ella */
+    if ( ( e = getenv( "G3D_PS5_RES" ) ) ) {
+        unsigned rw = 0, rh = 0;
+        if ( sscanf( e, "%ux%u", &rw, &rh ) == 2 && rw && rh ) scale_resolution = ( long ) rw * 10000L + ( long ) rh;
+    }
 #endif
 #ifdef __vita__
-    /* PS Vita: la pantalla es siempre 960x544; el juego dibuja a su resolucion y se escala dentro */
-    scale_resolution = 960L * 10000L + 544L;
+    /* PS Vita: la pantalla es de 960x544 (o la menor que haya abierto el arranque, en VITA_PANTALLA como ancho*10000+alto);
+       el juego dibuja a su resolucion y se escala dentro */
+    scale_resolution = ( e = getenv( "VITA_PANTALLA" ) ) ? atol( e ) : 960L * 10000L + 544L;
 #endif
 
     if ( scale_resolution != -1 ) {
@@ -390,7 +396,14 @@ int gr_set_mode( int width, int height, int flags ) {
         SDL_GL_SetAttribute( SDL_GL_ALPHA_SIZE, 8 );   /* the TV shows its hardware video plane through the window where it is transparent */
 #endif
         GVID_DBG("before GPU_Init");
-        gRenderer = GPU_Init( renderer_width, renderer_height, sdl_flags | SDL_WINDOW_OPENGL );
+#ifdef G3D_VK_PS5
+#define G3D_VK_FORCED 1
+#else
+#define G3D_VK_FORCED 0
+#endif
+        /* G3D_BACKEND=vulkan: libmod_3d registra un renderer de sdl-gpu sobre su RHI; la ventana la crea el, sin contexto GL */
+        { const char *be = getenv( "G3D_BACKEND" ); if ( ( be && !strcmp( be, "vulkan" ) ) || G3D_VK_FORCED ) sdl_flags &= ~SDL_WINDOW_OPENGL; else sdl_flags |= SDL_WINDOW_OPENGL; }
+        gRenderer = GPU_Init( renderer_width, renderer_height, sdl_flags );
         GVID_DBG("after GPU_Init");
         if( gRenderer == NULL ) return -1;
         GVID_DBG("before SDL_GetWindowFromID");
@@ -459,6 +472,16 @@ int gr_set_mode( int width, int height, int flags ) {
     SDL_ShowCursor( 1 ) ;     /* the TV draws the Magic Remote pointer itself and only sends its events while the cursor is shown */
 #else
     SDL_ShowCursor( 0 ) ;
+#endif
+
+#if defined(__vita__) && defined(USE_SDL2_GPU)
+    /* sdl-gpu da por hecho que la pantalla de la Vita mide 960x544: con una menor hay que decirle la real, o el 2D (textos,
+       marcador, minimapa) sale desplazado hacia arriba y cortado */
+    gRenderer->base_w = gRenderer->w = gRenderer->context->drawable_w = ( Uint16 ) renderer_width;
+    gRenderer->base_h = gRenderer->h = gRenderer->context->drawable_h = ( Uint16 ) renderer_height;
+    GPU_UnsetClip( gRenderer );
+    GPU_SetViewport( gRenderer, GPU_MakeRect( 0, 0, renderer_width, renderer_height ) );
+    GPU_SetVirtualResolution( gRenderer, renderer_width, renderer_height );
 #endif
 
     scr_initialized = 1 ;

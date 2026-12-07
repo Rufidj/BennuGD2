@@ -245,6 +245,22 @@ int64_t libmod_misc_dir_get_prefpath( INSTANCE *my, int64_t *params ) {
     int64_t code;
     char *app = ( char * ) string_get( params[ 1 ] );
     char *path = SDL_GetPrefPath( string_get( params[ 0 ] ), app );
+#ifdef __PROSPERO__
+    /* En la PS5 SDL no da una carpeta de guardado escribible (lo relativo cae en /app0, de solo lectura). /data si lo es y sobrevive entre sesiones. */
+    {
+        const char *org = string_get( params[ 0 ] );
+        char buf[ 512 ];
+        int n = snprintf( buf, sizeof( buf ), "/data/bennugd2/%s/%s/", ( org && *org ) ? org : "app", ( app && *app ) ? app : "game" );
+        if ( n > 0 && n < ( int ) sizeof( buf ) ) {
+            for ( char *q = buf + 1; *q; q++ ) {
+                if ( *q == '/' ) { *q = 0; mkdir( buf, 0777 ); *q = '/'; }
+            }
+            if ( path ) SDL_free( path );
+            path = ( char * ) SDL_malloc( n + 1 );
+            if ( path ) memcpy( path, buf, n + 1 );
+        }
+    }
+#endif
 #ifdef __SWITCH__
     if ( !path ) {
         if (app) {

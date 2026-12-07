@@ -263,6 +263,16 @@ int gfx_dev_cfg( const char *key, int def ) {
    for the next frame and records that in gr_clear_was_deferred. */
 extern void gr_clip_reset( void );
 extern void glFinish( void );
+extern void glGetIntegerv( unsigned int, int * );
+extern void glBindFramebuffer( unsigned int, unsigned int );
+extern void glReadPixels( int, int, int, int, unsigned int, unsigned int, void * );
+extern unsigned int glGetError( void );
+#define GLint int
+#define GLuint unsigned int
+#define GL_FRAMEBUFFER_BINDING 0x8CA6
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#define GL_RGBA 0x1908
+#define GL_UNSIGNED_BYTE 0x1401
 int gr_defer_clear = 0;
 int gr_clear_was_deferred = 0;
 
@@ -347,6 +357,20 @@ void gr_draw_frame() {
     SDL_RenderSetClipRect( gRenderer, NULL );
 #endif
 #ifdef USE_SDL2_GPU
+    if ( gfx_dev_cfg( "readpx", 0 ) ) {   /* diagnostico: valores de pixeles del framebuffer 0 antes de presentar */
+        static int rpn = 0;
+        if ( rpn < 6 || rpn % 240 == 0 ) {
+            GLint fb0 = 0; glGetIntegerv( GL_FRAMEBUFFER_BINDING, &fb0 );
+            glBindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
+            unsigned char px[5][4]; int xs[5] = { 100, 960, 1800, 480, 1440 }, ys[5] = { 100, 540, 900, 270, 810 };
+            for ( int i = 0; i < 5; i++ ) { px[i][0] = px[i][1] = px[i][2] = px[i][3] = 7; glReadPixels( xs[i], ys[i], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px[i] ); }
+            printf( "BGGFX readpx f%d (bound=%d): %d,%d,%d,%d | %d,%d,%d,%d | %d,%d,%d,%d | %d,%d,%d,%d | %d,%d,%d,%d err=0x%x\n", rpn, fb0,
+                px[0][0],px[0][1],px[0][2],px[0][3], px[1][0],px[1][1],px[1][2],px[1][3], px[2][0],px[2][1],px[2][2],px[2][3],
+                px[3][0],px[3][1],px[3][2],px[3][3], px[4][0],px[4][1],px[4][2],px[4][3], (unsigned)glGetError() );
+            glBindFramebuffer( GL_READ_FRAMEBUFFER, (GLuint)fb0 );
+        }
+        rpn++;
+    }
     if ( gfx_dev_cfg( "finish", 0 ) ) glFinish();   /* test: present only after the GPU completed the frame */
     {   /* BGD_SHOT=N: guarda /tmp/shot_<k>.bmp cada N fotogramas (hasta 12) con lo que se ha dibujado (diagnostico sin captura de pantalla) */
         static int shot_every = -1, shot_frame = 0, shot_n = 0;

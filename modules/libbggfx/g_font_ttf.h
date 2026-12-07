@@ -40,6 +40,10 @@ uint32_t gr_font_ttf_utf8_next( const unsigned char ** text );
 const char * gr_font_ttf_get_family( int64_t fontid );
 const char * gr_font_ttf_get_style( int64_t fontid );
 
+/* Atlas de letras: devuelve la textura comun de la fuente y en 'rect' donde esta la letra, para que un texto entero se
+ * dibuje de una sola vez (cada letra suelta es una textura y una tanda de dibujo). NULL = dibujar su grafico propio. */
+GRAPH * gr_font_ttf_atlas( int64_t fontid, uint32_t codepoint, const GRAPH * glymap, BGD_Rect * rect );
+
 void gr_font_ttf_forget( int64_t fontid );
 void gr_font_ttf_shutdown( void );
 

@@ -168,6 +168,7 @@ build_target() {
                 # into a signed eboot is still native-app-boilerplate's `make app`, same
                 # as every hand-built PS5 test so far.
                 TARGET=x86_64-sie-ps5
+                [ -n "$PS5_VK" ] && TARGET=x86_64-sie-ps5-vk   # PS5_VK=1: variante con el backend Vulkan del RHI (otro directorio de build)
                 COMPILER=""
                 STATIC_ENABLED=1 # force STATIC, same as switch/ps3
                 USE_SDL2=0
@@ -177,7 +178,7 @@ build_target() {
                 PS5_OPENGL_ROOT="${PS5_OPENGL_ROOT:-/home/ruben/Escritorio/ps5-opengl}"
                 # PacBrew sysroot prefix: FFmpeg (libmod_video) and libogg/libvorbis/libtheoradec (Theora in libbggfx)
                 PS5_PACBREW_PREFIX="${PS5_PACBREW_PREFIX:-/home/ruben/ps5-payload-sdk-pacbrew/target/user/homebrew}"
-                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/ps5.cmake -DBUILD_TARGET=interpreter -DPROSPERO=ON \
+                CMAKE_EXTRA="-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/ps5.cmake -DBUILD_TARGET=interpreter -DPROSPERO=ON ${PS5_VK:+-DG3D_VK_PS5=ON} \
                     -DZLIB_INCLUDE_DIR=${PWD}/vendor/ps5/include -DZLIB_LIBRARY=${PWD}/vendor/ps5/lib/libz.a \
                     -DSDL2_INCLUDE_DIR=${PS5_OPENGL_ROOT}/native-app-boilerplate/vendor/sdl2-real/include/SDL2 \
                     -DSDL2_LIBRARY=${PS5_OPENGL_ROOT}/ps5-opengl/build/native-sdl2-audio/sdk/lib/libSDL2.a \
@@ -586,7 +587,7 @@ build_target() {
         ninja
     elif grep -q "CMAKE_GENERATOR:INTERNAL=Unix Makefiles" CMakeCache.txt; then
         MAKE_TARGETS=""
-        if [ "$TARGET" = "x86_64-sie-ps5" ]; then
+        if [ "$TARGET" = "x86_64-sie-ps5" ] || [ "$TARGET" = "x86_64-sie-ps5-vk" ]; then
             # PS5: the engine is a set of static archives that native-app-boilerplate links into the eboot;
             # the stand-alone bgdi executable cannot link here (no libc of its own), so only the archives are built
             AVAILABLE_TARGETS="$(make help)"

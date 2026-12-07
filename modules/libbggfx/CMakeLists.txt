@@ -25,6 +25,9 @@ elseif(PS5_PACBREW_PREFIX AND EXISTS "${PS5_PACBREW_PREFIX}/lib/libfreetype.a" A
 endif()
 
 add_definitions(-D__LIBBGFGX ${EXTRA_CFLAGS})
+if(G3D_VK_PS5 AND PROSPERO)
+    add_definitions(-DG3D_VK_PS5)   # el 2D va por el RHI Vulkan (libmod_3d)
+endif()
 
 include_directories(${SDL2_INCLUDE_DIR} ${SDL2_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/core/include ${CMAKE_SOURCE_DIR}/core/bgdrtm ${CMAKE_SOURCE_DIR}/modules/libsdlhandler ${CMAKE_SOURCE_DIR}/modules/libbggfx ${SDL_GPU_INCLUDE_DIR} ${INCLUDE_DIRECTORIES} ${CMAKE_SOURCE_DIR}/vendor/theoraplay ${FREETYPE_INCLUDE_DIRS})
 

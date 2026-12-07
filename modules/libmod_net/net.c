@@ -556,6 +556,8 @@ void *net_udp_open(int port) {
 #ifdef _WIN32
     { u_long nb = 1; ioctlsocket(u->sock, FIONBIO, &nb); }
     { BOOL nr = FALSE; DWORD br = 0; WSAIoctl(u->sock, _WSAIOW(IOC_VENDOR, 12), &nr, sizeof(nr), NULL, 0, &br, NULL, NULL); }   /* SIO_UDP_CONNRESET: un destino caido no rompe el socket */
+#elif defined(__PROSPERO__)
+    setsockopt(u->sock, SOL_SOCKET, 0x1200, &(int){1}, sizeof(int));     /* la consola rechaza fcntl/FIONBIO: su opcion de "no bloqueante" */
 #else
     { int fl = fcntl(u->sock, F_GETFL, 0); fcntl(u->sock, F_SETFL, fl | O_NONBLOCK); }
 #endif

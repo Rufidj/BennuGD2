@@ -28,12 +28,30 @@ typedef struct _ttf_cached_glyph {
     struct _ttf_cached_glyph * next;
 } TTF_CACHED_GLYPH;
 
+#define TTF_ATLAS_LADO   512
+#define TTF_ATLAS_MAXPX  64           /* las fuentes mas grandes no caben bien: sus letras van sueltas */
+#define TTF_ATLAS_LETRAS 384
+
+typedef struct {
+    uint32_t codepoint;
+    const GRAPH * glymap;             /* el grafico del que es copia: si cambia, la copia ya no vale */
+    BGD_Rect rect;
+} TTF_ATLAS_LETRA;
+
+typedef struct {
+    GRAPH * graph;
+    int x, y, alto;                   /* estanteria: siguiente hueco y altura de la fila */
+    int n;
+    TTF_ATLAS_LETRA letra[TTF_ATLAS_LETRAS];
+} TTF_ATLAS;
+
 typedef struct {
     FT_Face face;
     FT_Byte * data;
     size_t data_size;
     int64_t pixel_size;
     TTF_CACHED_GLYPH * cache[TTF_CACHE_BUCKETS];
+    TTF_ATLAS * atlas;
 } TTF_FONT_SLOT;
 
 static FT_Library ttf_library;
@@ -165,6 +183,12 @@ static void clear_dynamic_cache( TTF_FONT_SLOT * ttf ) {
 
     if ( !ttf ) return;
 
+    if ( ttf->atlas ) {                       /* se rehace solo: la fuente cambia de tamano o se descarga */
+        if ( ttf->atlas->graph ) bitmap_destroy( ttf->atlas->graph );
+        free( ttf->atlas );
+        ttf->atlas = NULL;
+    }
+
     for ( bucket = 0; bucket < TTF_CACHE_BUCKETS; ++bucket ) {
         TTF_CACHED_GLYPH * entry = ttf->cache[bucket];
         while ( entry ) {
@@ -287,6 +311,95 @@ static int render_base_glyphs( int64_t fontid ) {
 
 static size_t glyph_hash( uint32_t codepoint ) {
     return ( size_t )( ( codepoint * 2654435761U ) % TTF_CACHE_BUCKETS );
+}
+
+GRAPH * gr_font_ttf_atlas( int64_t fontid, uint32_t codepoint, const GRAPH * glymap, BGD_Rect * rect ) {
+#ifdef USE_SDL2_GPU
+    TTF_FONT_SLOT * ttf;
+    TTF_ATLAS * a;
+    FT_UInt indice;
+    FT_Bitmap * bm;
+    uint8_t * pix;
+    unsigned int x, y, w, h;
+    int n;
+
+    if ( !glymap || !rect || !gr_font_ttf_is_font( fontid ) ) return NULL;
+    ttf = &ttf_fonts[fontid];
+    if ( !ttf->face || ttf->pixel_size > TTF_ATLAS_MAXPX ) return NULL;
+
+    a = ttf->atlas;
+    if ( a ) {
+        for ( n = 0; n < a->n; ++n ) {
+            if ( a->letra[n].codepoint == codepoint ) {
+                if ( a->letra[n].glymap != glymap || !a->letra[n].rect.w ) return NULL;
+                *rect = a->letra[n].rect;
+                return a->graph;
+            }
+        }
+    } else {
+        a = ( TTF_ATLAS * )calloc( 1, sizeof( *a ) );
+        if ( !a ) return NULL;
+        ttf->atlas = a;
+        a->graph = bitmap_new( 0, TTF_ATLAS_LADO, TTF_ATLAS_LADO, NULL );
+        if ( a->graph ) {
+            a->graph->tex = GPU_CreateImage( TTF_ATLAS_LADO, TTF_ATLAS_LADO, GPU_FORMAT_RGBA );
+            pix = ( uint8_t * )calloc( TTF_ATLAS_LADO * 4, TTF_ATLAS_LADO );
+            if ( a->graph->tex && pix ) {
+                bitmap_add_cpoint( a->graph, 0, 0 );
+                GPU_SetSnapMode( a->graph->tex, GPU_SNAP_NONE );
+                GPU_UpdateImageBytes( a->graph->tex, NULL, pix, TTF_ATLAS_LADO * 4 );
+            } else {
+                bitmap_destroy( a->graph );
+                a->graph = NULL;
+            }
+            free( pix );
+        }
+    }
+    if ( !a->graph || a->n >= TTF_ATLAS_LETRAS ) return NULL;
+
+    /* primera vez que se dibuja esta letra: se vuelve a trazar y se copia a su hueco */
+    n = a->n++;
+    a->letra[n].codepoint = codepoint;
+    a->letra[n].glymap = glymap;
+
+    indice = FT_Get_Char_Index( ttf->face, ( FT_ULong )codepoint );
+    if ( !indice && codepoint != 0 ) indice = FT_Get_Char_Index( ttf->face, TTF_REPLACEMENT_CHARACTER );
+    if ( FT_Load_Glyph( ttf->face, indice, FT_LOAD_DEFAULT ) != 0 ) return NULL;
+    if ( FT_Render_Glyph( ttf->face->glyph, FT_RENDER_MODE_LIGHT ) != 0 ) return NULL;
+    bm = &ttf->face->glyph->bitmap;
+    w = bm->width; h = bm->rows;
+    if ( !w || !h || w != ( unsigned int )glymap->width || h != ( unsigned int )glymap->height ) return NULL;
+
+    if ( a->x + ( int )w + 2 > TTF_ATLAS_LADO ) { a->x = 0; a->y += a->alto; a->alto = 0; }
+    if ( ( int )w + 2 > TTF_ATLAS_LADO || a->y + ( int )h + 2 > TTF_ATLAS_LADO ) return NULL;     /* lleno */
+
+    pix = ( uint8_t * )malloc( ( size_t )w * h * 4 );
+    if ( !pix ) return NULL;
+    for ( y = 0; y < h; ++y ) {
+        for ( x = 0; x < w; ++x ) {
+            uint8_t * p = pix + ( ( size_t )y * w + x ) * 4;
+            p[0] = p[1] = p[2] = 255;
+            p[3] = bitmap_coverage( bm, x, y );
+        }
+    }
+    a->letra[n].rect.x = a->x + 1;
+    a->letra[n].rect.y = a->y + 1;
+    a->letra[n].rect.w = w;
+    a->letra[n].rect.h = h;
+    {
+        GPU_Rect hueco = { ( float )( a->x + 1 ), ( float )( a->y + 1 ), ( float )w, ( float )h };
+        GPU_UpdateImageBytes( a->graph->tex, &hueco, pix, ( int )w * 4 );
+    }
+    free( pix );
+    a->x += w + 2;
+    if ( ( int )h + 2 > a->alto ) a->alto = h + 2;
+
+    *rect = a->letra[n].rect;
+    return a->graph;
+#else
+    ( void )fontid; ( void )codepoint; ( void )glymap; ( void )rect;
+    return NULL;
+#endif
 }
 
 int gr_font_ttf_get_glyph( int64_t fontid, uint32_t codepoint, TTF_GLYPH_INFO * glyph ) {

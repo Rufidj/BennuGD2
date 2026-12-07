@@ -267,6 +267,12 @@ static volatile int ps5_flusher_quit = 0;
 static void *ps5_flusher( void *arg ) { (void) arg; while ( !ps5_flusher_quit ) { for ( int i = 0; i < 20 && !ps5_flusher_quit; i++ ) usleep( 100000 ); if ( !ps5_flusher_quit ) { fflush( stdout ); fflush( stderr ); } } return NULL; }
 
 int main( int argc, char *argv[] ) {
+#ifdef G3D_VK_PS5
+    /* variante Vulkan: el driver de video PS5 de SDL cuelga de EGL/GL (no esta enlazado); la ventana es solo un asa, la imagen sale por VK_KHR_display */
+    setenv( "SDL_VIDEODRIVER", "dummy", 1 );
+    { FILE *ef = fopen( "/data/g3d_env", "rb" ); if ( ef ) { char ln[256]; while ( fgets( ln, sizeof ln, ef ) ) { char *eq = strchr( ln, '=' ); if ( !eq ) continue; *eq = 0; char *v = eq + 1; v[ strcspn( v, "\r\n" ) ] = 0; setenv( ln, v, 1 ); } fclose( ef ); } }   /* /data/g3d_env: lineas CLAVE=VALOR (G3D_OFF=bloom,ssao...) */
+    if ( access( "/data/g3d_dump_on", F_OK ) == 0 ) { mkdir( "/data/g3d_dump", 0777 ); setenv( "G3D_DUMP_SHADERS", "/data/g3d_dump", 1 ); }   /* si existe /data/g3d_dump_on: volcar los shaders que falten */
+#endif
 
 #if defined(__PROSPERO__) && !defined(USE_REAL_PS5_OPENGL)
     /* Must run before anything can call fprintf(stderr,...)/fflush(stdout)/

@@ -848,7 +848,11 @@ int64_t gr_text_put( GRAPH * dest, void * ptext, REGION * clip, int64_t fontid, 
             x += gr_font_ttf_get_kerning( fontid, previous_codepoint, current_codepoint );
             if ( gr_font_ttf_get_glyph( fontid, current_codepoint, &glyph ) == 0 ) {
                 if ( glyph.glymap ) {
-                    gr_blit( dest, clip, x + glyph.xoffset, y + glyph.yoffset, flags, 0, 100, 100, 0, 0, glyph.glymap, NULL, alpha, current_color[ 0 ], current_color[ 1 ], current_color[ 2 ], blend_mode, custom_blend_mode );
+                    BGD_Rect hueco;
+                    GRAPH * atlas = NULL;
+                    if ( !dest && !* ( BGD_SHADER ** ) GLOADDR( libbggfx, TEXT_SHADER_ID ) )
+                        atlas = gr_font_ttf_atlas( fontid, current_codepoint, glyph.glymap, &hueco );
+                    gr_blit( dest, clip, x + glyph.xoffset, y + glyph.yoffset, flags, 0, 100, 100, 0, 0, atlas ? atlas : glyph.glymap, atlas ? &hueco : NULL, alpha, current_color[ 0 ], current_color[ 1 ], current_color[ 2 ], blend_mode, custom_blend_mode );
                 }
                 x += glyph.xadvance;
             }

@@ -78,7 +78,7 @@ if [ -n "$PS5_DCB" ]; then cp "$PS5_DCB" "$OUT/data/game.dcb"; else echo "  (no 
 if [ -n "$PS5_ASSETS" ]; then
     cp -r "$PS5_ASSETS"/. "$OUT"/
     find "$OUT" -mindepth 1 -type d ! -path "$OUT/sce_sys*" ! -path "$OUT/sce_module*" ! -path "$OUT/data*" | while read -r d; do
-        ( cd "$d" && ls -1 > .index.tmp 2>/dev/null; grep -v '^\.index' .index.tmp > .index; rm -f .index.tmp )
+        ( cd "$d" && ls -1 > .index.tmp 2>/dev/null; { grep -v '^\.index' .index.tmp > .index || true; }; rm -f .index.tmp )
     done
 fi
 echo "### Title ready: $OUT ($(du -sh "$OUT" | cut -f1)) - upload eboot.bin last ###"
