@@ -33,7 +33,7 @@ radv_link_recipe "$V" "$SDK" "$ARCHIVE" || exit 2
 # las mismas envolturas que usa el boilerplate (rutas del sandbox: ps5_paths.c / libps5_runtime_gaps)
 for n in fopen opendir gzopen open stat lstat getcwd realpath; do radv_link_flags+=("--wrap=$n"); done
 JOLT=${PS5_JOLT:-$ROOT/build/x86_64-sie-ps5/bin/libJolt.a}; G=$LIBS; F=$BP/apps/bennugd2/libs/ffmpeg; B=$BP/apps/bennugd2/libs
-ENGINE=("$G/libbgdrtm.a" "$G/libbggfx.a" "$G/libbginput.a" "$G/libbgload.a" "$G/libbgsound.a" "$G/libmod_3d.a" "$JOLT" "$G/libmod_ads.a" "$G/libmod_debug.a" "$G/libmod_gfx.a" "$G/libmod_iap.a" "$G/libmod_input.a" "$G/libmod_misc.a" "$G/libmod_net.a" "$G/libmod_sound.a" "$G/libmod_video.a" "$G/libsdlhandler.a")
+ENGINE=("$G/libbgdrtm.a" "$G/libbggfx.a" "$G/libbggpu.a" "$G/libbginput.a" "$G/libbgload.a" "$G/libbgsound.a" "$G/libmod_3d.a" "$JOLT" "$G/libmod_ads.a" "$G/libmod_debug.a" "$G/libmod_gfx.a" "$G/libmod_iap.a" "$G/libmod_input.a" "$G/libmod_misc.a" "$G/libmod_net.a" "$G/libmod_sound.a" "$G/libmod_video.a" "$G/libsdlhandler.a")
 DEPS=("$F/libtheoradec.a" "$F/libvorbis.a" "$F/libogg.a" "$B/libps5_runtime_gaps.a" "$B/libSDL2.a" "$B/libSDL2_gpu.a" "$B/libSDL2_image_shim.a" "$B/libSDL2_mixer.a"
   "$F/libavformat.a" "$F/libavcodec.a" "$F/libswscale.a" "$F/libswresample.a" "$F/libmp3lame.a" "$F/libavutil.a" "$F/libssl.a" "$F/libcrypto.a" "$F/libiconv.a" "$F/liblzma.a" "$B/libfreetype.a" "$B/libpng16.a" "$F/libbz2.a" "$B/libsamplerate.a" "$BP/vendor/extras/libextras.a")
 link_once() {

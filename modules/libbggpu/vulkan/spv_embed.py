@@ -6,8 +6,10 @@ Lee los GLSL de un .c (variables `static const char *NOMBRE = "..." "...";`), ca
 etapa, como rhi_shader_hash en g_rhi.c) y busca en la carpeta de SPIR-V los <clave>.<etapa>.spv y <clave>.meta que genera
 libmod_3d/tools/rhi_vk/glsl2spv.py. Escribe una cabecera C con todo.
 
-Uso: spv_embed.py <fuente.c> <carpeta_spv> <salida.h> VS:FS [VS:FS ...]
-Ej.:  spv_embed.py g_gpu_vk.c ../../libmod_3d/spv_cache g_spv_builtin.h VS:FS
+Uso: spv_embed.py <fuente.c> <carpeta_spv> <salida.h> VS:FS|@CLAVE [...]
+  VS:FS  = variables con el GLSL dentro de <fuente.c> (se calcula la clave)
+  @CLAVE = un programa ya volcado de otro modulo, por su clave (p. ej. el YUV de libmod_video, que arma su GLSL con macros)
+Ej.:  spv_embed.py g_gpu_vk.c /tmp/spv g_spv_builtin.h VS:FS @0de76093405c6294_0000000000000000_0000000000000000_16a267b38bb29d54_0000000000000000
 Si se cambia el texto de un shader, hay que volver a generar su SPIR-V (G3D_DUMP_SHADERS + glsl2spv.py) y esta cabecera.
 """
 import sys, re, os
@@ -46,9 +48,12 @@ def main():
              'typedef struct { const char *key; const unsigned char *vert; size_t vert_n; const unsigned char *frag; size_t frag_n; const char *meta; } g_spv_builtin;']
     entries = []
     for n, pair in enumerate(sys.argv[4:]):
-        vs_name, fs_name = pair.split(':')
-        vs, fs = read_var(src, vs_name), read_var(src, fs_name)
-        key = '%016x_0000000000000000_0000000000000000_%016x_0000000000000000' % (fnv64(vs), fnv64(fs))
+        if pair.startswith('@'):
+            key = pair[1:]; vs_name, fs_name = 'clave', key[:16]
+        else:
+            vs_name, fs_name = pair.split(':')
+            vs, fs = read_var(src, vs_name), read_var(src, fs_name)
+            key = '%016x_0000000000000000_0000000000000000_%016x_0000000000000000' % (fnv64(vs), fnv64(fs))
         data = {}
         for ext in ('vert', 'frag'):
             p = os.path.join(spv_dir, '%s.%s.spv' % (key, ext))

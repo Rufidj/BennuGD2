@@ -74,6 +74,7 @@ struct rhi_program {
     int sunit[16][8];                                         /* unidad de textura por sampler [binding][indice] */
     VkDescriptorSetLayout dsl0, dsl1; VkPipelineLayout pl; VkDescriptorSet set0[FRAMES];
     uint32_t in_mask;   /* ubicaciones de entrada del shader de vertices (se leen del SPIR-V) */
+    struct { char name[32]; int loc; } attr[16]; int nattr;   /* nombre -> ubicacion de esas entradas (OpName del SPIR-V) */
     int tess; int compute; int none;   /* none: sin SPIR-V (solo en modo volcado G3D_DUMP_SHADERS: deja iniciar el motor para volcar todos los shaders) */
 };
 
@@ -450,9 +451,16 @@ static void begin_pass(void) {
     if (vk_trace()) fprintf(stderr, "VK pass %s %dx%d view=%d lvl=%u layer=%u color=%d depth=%d clear=%d fmt=%d\n", t->is_screen ? "screen" : "rt", w, h, t->is_view, t->vlevel, t->vlayer, hasc, hasd, ca.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR, hasc ? (int)t->color->vkfmt : 0);
     V.cmdBeginRendering(cmd(), &ri); V.pass_open = 1;
 }
+/* cierra la pasada; si el destino actual tiene una limpieza aplazada y nadie dibujo despues (map_clear de un mapa que luego solo
+   se muestrea o se lee), la hace ahora: si no, la imagen se quedaba sin limpiar */
+static void end_pass_apply_clear(void) {
+    rhi_target *t = cur_target();
+    if (!V.pass_open && t->pend_clear && !t->is_screen) { open_cb(); begin_pass(); }
+    end_pass();
+}
 static void vk_target_bind(rhi_target *t) {
     if (t == &V.screen) t = NULL;
-    if (V.tgt != t) { end_pass(); V.tgt = t; }   /* como en GL, enlazar un destino no toca el viewport */
+    if (V.tgt != t) { end_pass_apply_clear(); V.tgt = t; }   /* como en GL, enlazar un destino no toca el viewport */
 }
 static void vk_viewport(int x, int y, int w, int h) { V.vp[0] = x; V.vp[1] = y; V.vp[2] = w; V.vp[3] = h; }
 static void vk_clear(int flags, float r, float g, float b, float a) {
@@ -511,7 +519,8 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
 #ifdef G3D_VK_PS5
     if (!dir) dir = "/app0/spv";
 #else
-    if (!dir) dir = ".";
+    const char *dir2 = NULL;
+    if (!dir) { dir = "spv"; dir2 = "."; }   /* sin G3D_SPV_DIR: la carpeta spv/ del juego (sus shaders, preparados con glsl2spv.py), luego la actual */
 #endif
     const char *src[5] = { d->vertex, d->tess_control, d->tess_eval, d->fragment, d->compute };
     static const char *ext[5] = { "vert", "tesc", "tese", "frag", "comp" };
@@ -523,15 +532,23 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
         if (!src[i]) continue;
         snprintf(path, sizeof(path), "%s/%s.%s.spv", dir, key, ext[i]);
         size_t n; char *code = builtin_dup(key, ext[i], &n); if (!code) code = read_file(path, &n);
+#ifndef G3D_VK_PS5
+        if (!code && dir2) { char p2[600]; snprintf(p2, sizeof(p2), "%s/%s.%s.spv", dir2, key, ext[i]); code = read_file(p2, &n); if (code) dir = dir2; }
+#endif
         if (!code) {
             if (getenv("G3D_DUMP_SHADERS")) { fprintf(stderr, "RHI-VK: falta %s (volcado: programa vacio)\n", path); p->none = 1; p->blk = calloc(1, 16); return p; }
             snprintf(err, errn, "RHI-VK: falta %s (compilar con tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
         VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, n, (const uint32_t *)code };
         if (i == 0) {   /* entradas de vertice: OpDecorate Location + OpVariable con clase Input */
             const uint32_t *w = (const uint32_t *)code; size_t nw = n / 4; uint32_t loc_of[4096]; memset(loc_of, 0xff, sizeof(loc_of));
-            for (size_t k = 5; k < nw; ) { uint32_t op = w[k] & 0xffff, len = w[k] >> 16; if (!len) break;
-                if (op == 71 && len >= 4 && w[k + 2] == 30 && w[k + 1] < 4096) loc_of[w[k + 1]] = w[k + 3];
-                else if (op == 59 && len >= 4 && w[k + 3] == 1 && w[k + 2] < 4096 && loc_of[w[k + 2]] != 0xffffffffu && loc_of[w[k + 2]] < 32) p->in_mask |= 1u << loc_of[w[k + 2]];
+            static uint32_t name_at[4096]; memset(name_at, 0, sizeof(name_at));   /* OpName: indice de palabra de la cadena */
+            for (size_t k = 5; k < nw; ) { uint32_t op = w[k] & 0xffff, len = w[k] >> 16; if (!len || k + len > nw) break;
+                if (op == 5 && len >= 3 && w[k + 1] < 4096) name_at[w[k + 1]] = (uint32_t)(k + 2);
+                else if (op == 71 && len >= 4 && w[k + 2] == 30 && w[k + 1] < 4096) loc_of[w[k + 1]] = w[k + 3];
+                else if (op == 59 && len >= 4 && w[k + 3] == 1 && w[k + 2] < 4096 && loc_of[w[k + 2]] != 0xffffffffu && loc_of[w[k + 2]] < 32) {
+                    p->in_mask |= 1u << loc_of[w[k + 2]];
+                    if (name_at[w[k + 2]] && p->nattr < 16) { snprintf(p->attr[p->nattr].name, sizeof(p->attr[0].name), "%s", (const char *)(w + name_at[w[k + 2]])); p->attr[p->nattr++].loc = (int)loc_of[w[k + 2]]; }
+                }
                 k += len; }
         }
         VKC(vkCreateShaderModule(V.dev, &mi, NULL, &p->mod[i])); p->has[i] = 1; free(code);
@@ -600,7 +617,9 @@ static void vk_program_destroy(rhi_program *p) {
     free(p->u); free(p->s); free(p->blk); free(p->nh); free(p);   /* layouts: fugas pequenas, se reclaman al cerrar el dispositivo */
 }
 static void vk_program_use(rhi_program *p) { V.prog = p; }
-static int vk_program_uniform_location(rhi_program *p, const char *name) { (void)p; (void)name; return -1; }
+/* en Vulkan no hay ubicaciones: >= 0 dice solo que el uniforme (o sampler) existe en el programa */
+static int vk_program_uniform_location(rhi_program *p, const char *name) { int idx, e = name_lookup(p, name, &idx); return e >= 0 ? e : e <= -2 ? 4096 + (-e - 2) : -1; }
+static int vk_program_attrib_location(rhi_program *p, const char *name) { for (int i = 0; i < p->nattr; i++) if (!strcmp(p->attr[i].name, name)) return p->attr[i].loc; return -1; }
 static uentry *find_u(rhi_program *p, const char *name, int *idx) {
     int e = name_lookup(p, name, idx); if (e >= 0) return &p->u[e];
     static int dbg = -1; if (dbg < 0) dbg = getenv("G3D_VK_DEBUG") != NULL;
@@ -820,7 +839,7 @@ static void vk_read_state(rhi_state *out) { *out = V.st; }
 /* captura: copia del target activo a una textura propia (entre pasadas) */
 static rhi_texture *vk_capture(rhi_texture *prev, rhi_format fmt, int x, int y, int w, int h) {
     rhi_target *t = cur_target(); rhi_texture *src = fmt == RHI_FMT_D32F ? t->depth : t->color; if (!src || w <= 0 || h <= 0) return prev;
-    open_cb(); end_pass();
+    open_cb(); end_pass_apply_clear();
     if (!prev || prev->w != (uint32_t)w || prev->h != (uint32_t)h || prev->fmt != fmt) {
         if (prev) vk_texture_destroy(prev);
         rhi_sampler_desc sd = { RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP };
@@ -1033,7 +1052,7 @@ void rhi_vk_screen_size(int *w, int *h) { *w = (int)V.scw; *h = (int)V.sch; }
    fotograma sigue (los draw vuelven a enlazarlo todo). Es lento: no es para cada fotograma. 0 = ok. */
 int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst) {
     if (!V.ready || w <= 0 || h <= 0) return -1;
-    open_cb(); end_pass();
+    open_cb(); end_pass_apply_clear();
     rhi_texture *src = t ? t : &V.screen_tex[V.scidx];
     int bgra = src->vkfmt == VK_FORMAT_B8G8R8A8_UNORM || src->vkfmt == VK_FORMAT_B8G8R8A8_SRGB;
     if (!bgra && src->vkfmt != VK_FORMAT_R8G8B8A8_UNORM && src->vkfmt != VK_FORMAT_R8G8B8A8_SRGB) return -1;
@@ -1164,6 +1183,6 @@ const rhi_backend_ops rhi_vk_ops = {
     vk_target_create, vk_target_destroy, vk_target_bind, vk_target_create_view, vk_target_attach, vk_viewport, vk_clear,
     vk_program_create, vk_program_destroy, vk_program_use, vk_program_uniform_location,
     vk_uniform_mat4, vk_uniform_mat3, vk_uniform_f, vk_uniform_i, vk_dispatch, vk_image_barrier, vk_uniform_v4, vk_uniform_u4,
-    vk_capture, vk_set_state, vk_read_viewport, vk_texture_id, vk_target_fbo, vk_bind_fbo, vk_current_fbo, vk_bind_tex_id, vk_buffer_id, vk_geometry_vao, vk_target_color, vk_target_depth, vk_read_state, vk_texture_set_sampler,
+    vk_capture, vk_set_state, vk_read_viewport, vk_texture_id, vk_target_fbo, vk_bind_fbo, vk_current_fbo, vk_bind_tex_id, vk_buffer_id, vk_geometry_vao, vk_target_color, vk_target_depth, vk_read_state, vk_texture_set_sampler, vk_program_attrib_location,
 };
 

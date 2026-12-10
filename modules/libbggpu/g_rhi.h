@@ -183,6 +183,7 @@ typedef struct {
     rhi_texture *(*target_depth)(rhi_target *t);
     void (*read_state)(rhi_state *out);      /* lee el estado real de la API (solo GL; en Vulkan no hace nada) */
     void (*texture_set_sampler)(rhi_texture *t, const rhi_sampler_desc *sd);
+    int (*program_attrib_location)(rhi_program *p, const char *name);   /* entrada del shader de vertices por nombre; -1 = no esta */
 } rhi_backend_ops;
 
 /* Elige el backend (por omision GL). Hay que llamarlo antes de crear recursos. 0 = ok, -1 = no esta disponible. */
@@ -267,7 +268,8 @@ void rhi_begin_pass(rhi_target *t, int vx, int vy, int vw, int vh, int clear_fla
 rhi_program *rhi_program_create(const rhi_program_desc *d, char *error, size_t error_size);
 void rhi_program_destroy(rhi_program *p);
 void rhi_program_use(rhi_program *p);                 /* provisional: en Vulkan se enlazara con el pipeline */
-int rhi_program_uniform_location(rhi_program *p, const char *name);   /* TRANSITORIO (solo GL) */
+int rhi_program_uniform_location(rhi_program *p, const char *name);   /* GL: ubicacion; Vulkan: >= 0 si el uniforme o sampler existe */
+int rhi_program_attrib_location(rhi_program *p, const char *name);    /* ubicacion de una entrada del shader de vertices, -1 = no esta */
 void rhi_uniform_mat4(rhi_program *p, const char *name, const float *m, int count);   /* count matrices 4x4 columna-mayor */
 void rhi_uniform_mat3(rhi_program *p, const char *name, const float *m);              /* 9 floats */
 void rhi_uniform_float(rhi_program *p, const char *name, float x);

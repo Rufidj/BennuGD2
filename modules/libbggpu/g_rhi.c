@@ -76,6 +76,7 @@ rhi_program *rhi_program_create(const rhi_program_desc *d, char *e, size_t n) { 
 void rhi_program_destroy(rhi_program *p) { if (p) B->program_destroy(p); }
 void rhi_program_use(rhi_program *p) { if (p) B->program_use(p); }
 int rhi_program_uniform_location(rhi_program *p, const char *name) { return p ? B->program_uniform_location(p, name) : -1; }
+int rhi_program_attrib_location(rhi_program *p, const char *name) { return p && B->program_attrib_location ? B->program_attrib_location(p, name) : -1; }
 void rhi_uniform_mat4(rhi_program *p, const char *n, const float *m, int c) { B->uniform_mat4(p, n, m, c); }
 void rhi_uniform_mat3(rhi_program *p, const char *n, const float *m) { B->uniform_mat3(p, n, m); }
 void rhi_uniform_float(rhi_program *p, const char *n, float x) { B->uniform_f(p, n, 1, &x); }

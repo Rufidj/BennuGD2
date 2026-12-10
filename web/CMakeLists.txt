@@ -9,7 +9,7 @@ set(GPU "${ROOT}/vendor/sdl-gpu")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # Modulos que entran en la version web
-set(WEB_MODULES libbggfx libbginput libbgload libbgsound libsdlhandler
+set(WEB_MODULES libbggfx libbggpu libbginput libbgload libbgsound libsdlhandler
     libmod_debug libmod_gfx libmod_input libmod_misc libmod_sound libmod_3d libmod_net)
 
 set(PORTS -sUSE_SDL=2 -sUSE_SDL_IMAGE=2 -sUSE_SDL_MIXER=2 -sUSE_ZLIB=1 -sUSE_FREETYPE=1

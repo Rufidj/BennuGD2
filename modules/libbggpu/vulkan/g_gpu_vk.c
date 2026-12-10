@@ -1,5 +1,5 @@
 /*
- * libmod_3d_gpu2d.c - renderer de SDL_gpu sobre el RHI de libmod_3d (backend Vulkan)
+ * libbggpu/vulkan/g_gpu_vk.c - renderer de SDL_gpu sobre el RHI (backend Vulkan): BennuGD solo ve SDL_gpu
  *
  * El 2D de BennuGD (libbggfx) habla con SDL_gpu, que en este motor es OpenGL. En Vulkan (PS5) no puede haber GL a la vez
  * sobre la misma pantalla, asi que SDL_gpu recibe un renderer propio que dibuja por el RHI: lotes de quads (imagenes y
@@ -7,8 +7,8 @@
  * recorte por estado del RHI. Se registra como renderer personalizado; activarlo: g_gpu_rhi_register() + GPU_SetRendererOrder.
  *
  * Implementado: imagenes (crear/actualizar/liberar/filtro/wrap), destinos, Blit* con transformacion, rectangulos, lineas,
- * pixeles, triangulos, circulos/elipses/poligonos (por triangulos), recorte, limpiar, Flip. NO implementado: shaders de
- * usuario (GPU_CompileShader... devuelven error), guardar imagen (SaveImage). La lectura de pixeles (GetPixel, CopySurfaceFrom*)
+ * pixeles, triangulos, circulos/elipses/poligonos (por triangulos), recorte, limpiar, Flip. Shaders de usuario: con SPIR-V
+ * precompilado (ver la seccion de shaders). NO implementado: guardar imagen (SaveImage), atributos constantes. La lectura de pixeles (GetPixel, CopySurfaceFrom*)
  * va por rhi_vk_read_pixels: espera a la GPU, asi que es lenta.
  */
 #ifdef G3D_HAVE_VULKAN   /* solo en las compilaciones con backend Vulkan; si no, el archivo queda vacio */
@@ -36,9 +36,27 @@ static struct {
     rhi_program *prog; rhi_geometry *geo; rhi_buffer *vb; rhi_texture *white;
     uint32_t ring_half, ring_pos;
     /* lote actual */
-    GPU_Target *b_tgt; GPU_Image *b_img; GPU_BlendMode b_blend; int b_useblend, b_clip; GPU_Rect b_cliprect;
+    GPU_Target *b_tgt; GPU_Image *b_img; GPU_BlendMode b_blend; int b_useblend, b_clip; GPU_Rect b_cliprect; int b_prog;
     float *verts; int nverts;
+    int cur_prog;   /* programa de usuario activo (indice en PR), 0 = el propio */
 } G;
+
+/* Shaders de usuario (GPU_CompileShader / GPU_LinkShaders): el GLSL se guarda al compilar y se resuelve al enlazar con
+   rhi_program_create, que busca el SPIR-V por el hash del texto (embebido en g_spv_builtin.h o en G3D_SPV_DIR). No hay
+   compilador de GLSL en ejecucion: el SPIR-V de los shaders de un juego se prepara antes (G3D_DUMP_SHADERS + glsl2spv.py).
+   Las "ubicaciones" de uniformes son indices en la tabla de nombres de cada programa. */
+#define MAX_SH 256
+#define MAX_PR 128
+#define MAX_UN 64
+#define MAX_UNITS 8
+typedef struct { int used; GPU_ShaderEnum type; char *src; } VShader;
+typedef struct {
+    int used; Uint32 sh[4]; int nsh; rhi_program *rp; rhi_geometry *geo; GPU_ShaderBlock blk; int geo_key[3];
+    char *un[MAX_UN]; int nun; GPU_Image *img[MAX_UNITS];
+} VProg;
+static VShader SH[MAX_SH];
+static VProg PR[MAX_PR];
+static char g_shmsg[1024];
 
 static const char *VS = "#version 330 core\nlayout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aCol;\n"
     "uniform vec4 uXf; out vec2 vUV; out vec4 vCol;\nvoid main(){ vUV = aUV; vCol = aCol; gl_Position = vec4(aPos * uXf.xy + uXf.zw, 0.0, 1.0); }\n";
@@ -92,10 +110,23 @@ static void flush_batch(void) {
     else rhi_set_scissor(0, 0, 0, 0, 0);
     if (!G.b_useblend) rhi_set_blend(RHI_BLEND_NONE);
     else rhi_set_blend_custom(bf(G.b_blend.source_color), bf(G.b_blend.dest_color), bf(G.b_blend.source_alpha), bf(G.b_blend.dest_alpha), bo(G.b_blend.color_equation), bo(G.b_blend.alpha_equation));
-    rhi_program_use(G.prog);
     float w = (float)(t->w ? t->w : 1), h = (float)(t->h ? t->h : 1);
     /* pixeles del destino -> NDC: la pantalla va de arriba a abajo (y invertida); los destinos fuera de pantalla guardan la fila 0 abajo */
-    rhi_uniform_vec4(G.prog, "uXf", 2.0f / w, win ? -2.0f / h : 2.0f / h, -1.0f, win ? 1.0f : -1.0f);
+    float sx = 2.0f / w, sy = win ? -2.0f / h : 2.0f / h, tx = -1.0f, ty = win ? 1.0f : -1.0f;
+    VProg *cp = G.b_prog ? &PR[G.b_prog] : NULL;
+    if (cp && cp->used && cp->rp && cp->geo) {
+        /* programa de usuario: la misma transformacion como matriz (gpu_ModelViewProjectionMatrix de SDL_gpu), la imagen en la unidad 0 */
+        rhi_program_use(cp->rp);
+        int ml = cp->blk.modelViewProjection_loc;
+        if (ml >= 0 && ml < cp->nun) { float m[16] = { sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1 }; rhi_uniform_mat4(cp->rp, cp->un[ml], m, 1); }
+        rhi_texture_bind(G.b_img ? idata(G.b_img)->tex : G.white, 0);
+        for (int u = 1; u < MAX_UNITS; u++) if (cp->img[u] && cp->img[u]->data) rhi_texture_bind(idata(cp->img[u])->tex, u);
+        rhi_draw(cp->geo, RHI_TOPO_TRIANGLES, base, (uint32_t)G.nverts);
+        G.ring_pos += (uint32_t)G.nverts; G.nverts = 0;
+        return;
+    }
+    rhi_program_use(G.prog);
+    rhi_uniform_vec4(G.prog, "uXf", sx, sy, tx, ty);
     if (G.b_img) { rhi_texture_bind(idata(G.b_img)->tex, 0); rhi_uniform_int(G.prog, "uTex", 0); rhi_uniform_float(G.prog, "uTextured", 1.0f); }
     else { rhi_texture_bind(G.white, 0); rhi_uniform_int(G.prog, "uTex", 0); rhi_uniform_float(G.prog, "uTextured", 0.0f); }
     rhi_draw(G.geo, RHI_TOPO_TRIANGLES, base, (uint32_t)G.nverts);
@@ -105,9 +136,9 @@ static void flush_batch(void) {
 static void begin_batch(GPU_Target *t, GPU_Image *img, const GPU_BlendMode *bm, int useblend, int extra_verts) {
     GPU_Target *ct = t;
     int clip = t->use_clip_rect;
-    if (G.nverts && (G.b_tgt != t || G.b_img != img || G.b_useblend != useblend || !blend_eq(&G.b_blend, bm) || G.b_clip != clip ||
+    if (G.nverts && (G.b_tgt != t || G.b_img != img || G.b_prog != G.cur_prog || G.b_useblend != useblend || !blend_eq(&G.b_blend, bm) || G.b_clip != clip ||
                      (clip && memcmp(&G.b_cliprect, &t->clip_rect, sizeof(GPU_Rect))) || G.nverts + extra_verts > BATCH_MAX * 6)) flush_batch();
-    G.b_tgt = ct; G.b_img = img; G.b_blend = *bm; G.b_useblend = useblend; G.b_clip = clip; if (clip) G.b_cliprect = t->clip_rect;
+    G.b_tgt = ct; G.b_img = img; G.b_prog = G.cur_prog; G.b_blend = *bm; G.b_useblend = useblend; G.b_clip = clip; if (clip) G.b_cliprect = t->clip_rect;
 }
 static void vtx(float x, float y, float u, float v, float r, float g, float b, float a) {
     float *p = G.verts + (size_t)G.nverts * VSZ; p[0] = x; p[1] = y; p[2] = u; p[3] = v; p[4] = r; p[5] = g; p[6] = b; p[7] = a; G.nverts++;
@@ -157,7 +188,8 @@ static GPU_Target *Init(GPU_Renderer *r, GPU_RendererID req, Uint16 w, Uint16 h,
         G.win = NULL; G.rend = NULL; return NULL;
     }
     rhi_select_backend(RHI_BACKEND_VULKAN);
-    r->enabled_features = GPU_FEATURE_NON_POWER_OF_TWO | GPU_FEATURE_RENDER_TARGETS | GPU_FEATURE_BLEND_EQUATIONS | GPU_FEATURE_BLEND_FUNC_SEPARATE | GPU_FEATURE_BLEND_EQUATIONS_SEPARATE;
+    printf("Video: Vulkan (%s)\n", rhi_vk_device_name());
+    r->enabled_features = GPU_FEATURE_NON_POWER_OF_TWO | GPU_FEATURE_RENDER_TARGETS | GPU_FEATURE_BLEND_EQUATIONS | GPU_FEATURE_BLEND_FUNC_SEPARATE | GPU_FEATURE_BLEND_EQUATIONS_SEPARATE | GPU_FEATURE_BASIC_SHADERS;
     r->shader_language = GPU_LANGUAGE_GLSL; r->min_shader_version = 330; r->max_shader_version = 330;
     G.ring_half = 0; G.ring_pos = 0; ensure_ready();
     GPU_Target *t = CreateTargetFromWindow(r, SDL_GetWindowID(win), NULL);
@@ -308,6 +340,7 @@ static void FreeTarget(GPU_Renderer *r, GPU_Target *t);
 static void FreeImage(GPU_Renderer *r, GPU_Image *im) {
     if (!im) return; if (--im->refcount > 0) return;
     flush_batch();
+    for (int i = 1; i < MAX_PR; i++) for (int u = 0; u < MAX_UNITS; u++) if (PR[i].img[u] == im) PR[i].img[u] = NULL;
     if (im->target) { FreeTarget(r, im->target); im->target = NULL; }
     if (!im->is_alias && im->data) { rhi_texture_destroy(idata(im)->tex); SDL_free(im->data); }
     SDL_free(im);
@@ -384,7 +417,13 @@ static void SetWrapMode(GPU_Renderer *r, GPU_Image *im, GPU_WrapEnum x, GPU_Wrap
 static GPU_TextureHandle GetTextureHandle(GPU_Renderer *r, GPU_Image *im) { (void)r; (void)im; return 0; }
 static void ClearRGBA(GPU_Renderer *r, GPU_Target *t, Uint8 cr, Uint8 cg, Uint8 cb, Uint8 ca) {
     (void)r; if (!t) return; flush_batch(); int win = target_is_window(t);
-    rhi_target_bind(win ? NULL : tdata(t)->rt); rhi_viewport(0, 0, t->base_w, t->base_h); rhi_set_scissor(0, 0, 0, 0, 0);
+    rhi_target_bind(win ? NULL : tdata(t)->rt); rhi_viewport(0, 0, t->base_w, t->base_h);
+    if (t->use_clip_rect) {   /* como SDL_gpu en GL: con recorte solo se limpia ese rectangulo (map_clear de una region) */
+        float kx = t->w ? (float)t->base_w / t->w : 1.0f, ky = t->h ? (float)t->base_h / t->h : 1.0f; int th = (int)t->base_h;
+        int cx = (int)(t->clip_rect.x * kx), cy = (int)(t->clip_rect.y * ky), cw = (int)(t->clip_rect.w * kx + 0.5f), ch = (int)(t->clip_rect.h * ky + 0.5f);
+        rhi_set_scissor(1, cx, win ? th - (cy + ch) : cy, cw, ch);
+    }
+    else rhi_set_scissor(0, 0, 0, 0, 0);
     rhi_clear(RHI_CLEAR_COLOR, cr / 255.0f, cg / 255.0f, cb / 255.0f, ca / 255.0f);
 }
 static void FlushBlitBuffer(GPU_Renderer *r) { (void)r; flush_batch(); }
@@ -393,33 +432,147 @@ static void Flip(GPU_Renderer *r, GPU_Target *t) {
     static uint32_t frame; frame++; G.ring_half = (frame & 1) ? RING_VERTS : 0; G.ring_pos = 0;
 }
 
-/* ============================ Shaders de usuario: no soportados ============================ */
-static Uint32 CreateShaderProgram(GPU_Renderer *r) { (void)r; return 0; }
-static void FreeShaderProgram(GPU_Renderer *r, Uint32 p) { (void)r; (void)p; }
-static Uint32 CompileShader_RW(GPU_Renderer *r, GPU_ShaderEnum st, SDL_RWops *rw, GPU_bool own) { (void)r; (void)st; if (own && rw) SDL_RWclose(rw); return 0; }
-static Uint32 CompileShader(GPU_Renderer *r, GPU_ShaderEnum st, const char *s) { (void)r; (void)st; (void)s; return 0; }
-static void FreeShader(GPU_Renderer *r, Uint32 s) { (void)r; (void)s; }
-static void AttachShader(GPU_Renderer *r, Uint32 p, Uint32 s) { (void)r; (void)p; (void)s; }
-static void DetachShader(GPU_Renderer *r, Uint32 p, Uint32 s) { (void)r; (void)p; (void)s; }
-static GPU_bool LinkShaderProgram(GPU_Renderer *r, Uint32 p) { (void)r; (void)p; return GPU_FALSE; }
-static void ActivateShaderProgram(GPU_Renderer *r, Uint32 p, GPU_ShaderBlock *b) { (void)r; (void)p; (void)b; }
-static void DeactivateShaderProgram(GPU_Renderer *r) { (void)r; }
-static const char *GetShaderMessage(GPU_Renderer *r) { (void)r; return "shaders de usuario no soportados en el backend Vulkan"; }
-static int GetAttributeLocation(GPU_Renderer *r, Uint32 p, const char *n) { (void)r; (void)p; (void)n; return -1; }
-static int GetUniformLocation(GPU_Renderer *r, Uint32 p, const char *n) { (void)r; (void)p; (void)n; return -1; }
-static GPU_ShaderBlock LoadShaderBlock(GPU_Renderer *r, Uint32 p, const char *a, const char *b, const char *c, const char *d) { (void)r; (void)p; (void)a; (void)b; (void)c; (void)d; GPU_ShaderBlock sb = { -1, -1, -1, -1 }; return sb; }
-static void SetShaderBlock(GPU_Renderer *r, GPU_ShaderBlock b) { (void)r; (void)b; }
-static void SetShaderImage(GPU_Renderer *r, GPU_Image *i, int l, int u) { (void)r; (void)i; (void)l; (void)u; }
-static void GetUniformiv(GPU_Renderer *r, Uint32 p, int l, int *v) { (void)r; (void)p; (void)l; (void)v; }
-static void SetUniformi(GPU_Renderer *r, int l, int v) { (void)r; (void)l; (void)v; }
-static void SetUniformiv(GPU_Renderer *r, int l, int n, int c, int *v) { (void)r; (void)l; (void)n; (void)c; (void)v; }
-static void GetUniformuiv(GPU_Renderer *r, Uint32 p, int l, unsigned int *v) { (void)r; (void)p; (void)l; (void)v; }
-static void SetUniformui(GPU_Renderer *r, int l, unsigned int v) { (void)r; (void)l; (void)v; }
-static void SetUniformuiv(GPU_Renderer *r, int l, int n, int c, unsigned int *v) { (void)r; (void)l; (void)n; (void)c; (void)v; }
-static void GetUniformfv(GPU_Renderer *r, Uint32 p, int l, float *v) { (void)r; (void)p; (void)l; (void)v; }
-static void SetUniformf(GPU_Renderer *r, int l, float v) { (void)r; (void)l; (void)v; }
-static void SetUniformfv(GPU_Renderer *r, int l, int n, int c, float *v) { (void)r; (void)l; (void)n; (void)c; (void)v; }
-static void SetUniformMatrixfv(GPU_Renderer *r, int l, int n, int rr, int c, GPU_bool t, float *v) { (void)r; (void)l; (void)n; (void)rr; (void)c; (void)t; (void)v; }
+/* ============================ Shaders de usuario ============================ */
+static VProg *prog_get(Uint32 p) { return p > 0 && p < MAX_PR && PR[p].used ? &PR[p] : NULL; }
+static VProg *prog_active(void) { return prog_get((Uint32)G.cur_prog); }
+/* antes de cambiar un uniforme o una imagen del programa: lo ya encolado se dibuja con los valores de antes */
+static void prog_touch(int pi) { if (G.nverts && G.b_prog == pi) flush_batch(); }
+static Uint32 CreateShaderProgram(GPU_Renderer *r) {
+    (void)r; for (Uint32 i = 1; i < MAX_PR; i++) if (!PR[i].used) { memset(&PR[i], 0, sizeof(PR[i])); PR[i].used = 1; PR[i].blk = (GPU_ShaderBlock){ -1, -1, -1, -1 }; return i; }
+    snprintf(g_shmsg, sizeof(g_shmsg), "demasiados programas de shader"); return 0;
+}
+static void FreeShaderProgram(GPU_Renderer *r, Uint32 p) {
+    (void)r; VProg *v = prog_get(p); if (!v) return;
+    flush_batch();
+    if (G.cur_prog == (int)p) G.cur_prog = 0;
+    if (v->geo) rhi_geometry_destroy(v->geo);
+    if (v->rp) rhi_program_destroy(v->rp);
+    for (int i = 0; i < v->nun; i++) free(v->un[i]);
+    memset(v, 0, sizeof(*v));
+}
+static Uint32 CompileShader(GPU_Renderer *r, GPU_ShaderEnum st, const char *src) {
+    (void)r; if (!src) return 0;
+    if (st != GPU_VERTEX_SHADER && st != GPU_FRAGMENT_SHADER) { snprintf(g_shmsg, sizeof(g_shmsg), "Vulkan: solo shaders de vertices y de fragmentos"); return 0; }
+    for (Uint32 i = 1; i < MAX_SH; i++) if (!SH[i].used) { SH[i].used = 1; SH[i].type = st; SH[i].src = strdup(src); return i; }
+    snprintf(g_shmsg, sizeof(g_shmsg), "demasiados shaders"); return 0;
+}
+static Uint32 CompileShader_RW(GPU_Renderer *r, GPU_ShaderEnum st, SDL_RWops *rw, GPU_bool own) {
+    if (!rw) return 0;
+    Sint64 n = SDL_RWsize(rw); char *buf = n >= 0 ? (char *)malloc((size_t)n + 1) : NULL; Uint32 id = 0;
+    if (buf) { size_t got = SDL_RWread(rw, buf, 1, (size_t)n); buf[got] = 0; id = CompileShader(r, st, buf); free(buf); }
+    if (own) SDL_RWclose(rw);
+    return id;
+}
+static void FreeShader(GPU_Renderer *r, Uint32 s) { (void)r; if (s > 0 && s < MAX_SH && SH[s].used) { free(SH[s].src); memset(&SH[s], 0, sizeof(SH[s])); } }
+static void AttachShader(GPU_Renderer *r, Uint32 p, Uint32 s) { (void)r; VProg *v = prog_get(p); if (v && v->nsh < 4) v->sh[v->nsh++] = s; }
+static void DetachShader(GPU_Renderer *r, Uint32 p, Uint32 s) {
+    (void)r; VProg *v = prog_get(p); if (!v) return;
+    for (int i = 0; i < v->nsh; i++) if (v->sh[i] == s) { v->sh[i] = v->sh[--v->nsh]; break; }
+}
+static GPU_bool LinkShaderProgram(GPU_Renderer *r, Uint32 p) {
+    (void)r; VProg *v = prog_get(p); if (!v) return GPU_FALSE;
+    const char *vs = NULL, *fs = NULL;
+    for (int i = 0; i < v->nsh; i++) { Uint32 s = v->sh[i]; if (s > 0 && s < MAX_SH && SH[s].used) { if (SH[s].type == GPU_VERTEX_SHADER) vs = SH[s].src; else fs = SH[s].src; } }
+    if (!vs || !fs) { snprintf(g_shmsg, sizeof(g_shmsg), "Vulkan: el programa necesita shader de vertices y de fragmentos"); return GPU_FALSE; }
+    ensure_ready();
+    g_shmsg[0] = 0;
+    v->rp = rhi_program_create(&(rhi_program_desc){ vs, NULL, NULL, fs, NULL }, g_shmsg, sizeof(g_shmsg));
+    if (!v->rp) { fprintf(stderr, "GPU-RHI: shader de usuario sin SPIR-V: %s\n", g_shmsg); return GPU_FALSE; }
+    return GPU_TRUE;
+}
+static const char *GetShaderMessage(GPU_Renderer *r) { (void)r; return g_shmsg; }
+static int GetAttributeLocation(GPU_Renderer *r, Uint32 p, const char *n) { (void)r; VProg *v = prog_get(p); return v && v->rp && n ? rhi_program_attrib_location(v->rp, n) : -1; }
+static int GetUniformLocation(GPU_Renderer *r, Uint32 p, const char *n) {
+    (void)r; VProg *v = prog_get(p); if (!v || !v->rp || !n) return -1;
+    for (int i = 0; i < v->nun; i++) if (!strcmp(v->un[i], n)) return i;
+    if (rhi_program_uniform_location(v->rp, n) < 0 || v->nun >= MAX_UN) return -1;
+    v->un[v->nun] = strdup(n); return v->nun++;
+}
+static GPU_ShaderBlock LoadShaderBlock(GPU_Renderer *r, Uint32 p, const char *a, const char *b, const char *c, const char *d) {
+    GPU_ShaderBlock sb = { -1, -1, -1, -1 };
+    if (!prog_get(p)) return sb;
+    sb.position_loc = a ? GetAttributeLocation(r, p, a) : -1;
+    sb.texcoord_loc = b ? GetAttributeLocation(r, p, b) : -1;
+    sb.color_loc = c ? GetAttributeLocation(r, p, c) : -1;
+    sb.modelViewProjection_loc = d ? GetUniformLocation(r, p, d) : -1;
+    return sb;
+}
+/* geometria del programa: el mismo anillo de vertices (pos2 uv2 color4) con las ubicaciones de su bloque */
+static void prog_geometry(VProg *v) {
+    int key[3] = { v->blk.position_loc, v->blk.texcoord_loc, v->blk.color_loc };
+    if (v->geo && !memcmp(key, v->geo_key, sizeof(key))) return;
+    if (v->geo) { flush_batch(); rhi_geometry_destroy(v->geo); v->geo = NULL; }
+    rhi_vertex_layout l; memset(&l, 0, sizeof(l)); l.stride = 32;
+    static const uint8_t comps[3] = { 2, 2, 4 }; static const uint32_t offs[3] = { 0, 8, 16 };
+    for (int i = 0; i < 3; i++) if (key[i] >= 0 && key[i] < 32) l.attrs[l.attr_count++] = (rhi_vertex_attr){ (uint8_t)key[i], comps[i], RHI_ATTR_FLOAT, 0, offs[i] };
+    v->geo = rhi_geometry_create(&l, G.vb, NULL, RHI_INDEX_NONE);
+    memcpy(v->geo_key, key, sizeof(key));
+}
+static void ActivateShaderProgram(GPU_Renderer *r, Uint32 p, GPU_ShaderBlock *b) {
+    VProg *v = prog_get(p);
+    if (!v || !v->rp) p = 0;
+    if ((int)p != G.cur_prog) flush_batch();
+    if (v && p) {
+        v->blk = b ? *b : LoadShaderBlock(r, p, "gpu_Vertex", "gpu_TexCoord", "gpu_Color", "gpu_ModelViewProjectionMatrix");
+        prog_geometry(v);
+    }
+    G.cur_prog = (int)p;
+    if (r->current_context_target && r->current_context_target->context) {
+        r->current_context_target->context->current_shader_program = p;
+        if (v && p) r->current_context_target->context->current_shader_block = v->blk;
+    }
+}
+static void DeactivateShaderProgram(GPU_Renderer *r) { ActivateShaderProgram(r, 0, NULL); }
+static void SetShaderBlock(GPU_Renderer *r, GPU_ShaderBlock b) { (void)r; VProg *v = prog_active(); if (v) { prog_touch(G.cur_prog); v->blk = b; prog_geometry(v); } }
+static void SetShaderImage(GPU_Renderer *r, GPU_Image *im, int l, int u) {
+    (void)r; VProg *v = prog_active(); if (!v || u < 0 || u >= MAX_UNITS) return;
+    prog_touch(G.cur_prog);
+    if (u > 0) v->img[u] = im;   /* la unidad 0 es la de la imagen que se dibuja */
+    if (l >= 0 && l < v->nun) rhi_uniform_int(v->rp, v->un[l], u);
+}
+static const char *uname(int l) { VProg *v = prog_active(); return v && l >= 0 && l < v->nun ? v->un[l] : NULL; }
+/* n componentes (1..4) de count elementos (name, name[1]...) en floats: el RHI pasa a entero si el uniforme es int */
+static void set_floats(const char *name, int n, int count, const float *f) {
+    VProg *v = prog_active(); if (!v || !name || n < 1 || n > 4) return;
+    prog_touch(G.cur_prog);
+    char nm[96]; size_t bl = strcspn(name, "[");
+    for (int k = 0; k < count; k++) {
+        const float *x = f + (size_t)k * n;
+        if (k == 0) snprintf(nm, sizeof(nm), "%s", name); else snprintf(nm, sizeof(nm), "%.*s[%d]", (int)bl, name, k);
+        switch (n) { case 1: rhi_uniform_float(v->rp, nm, x[0]); break; case 2: rhi_uniform_vec2(v->rp, nm, x[0], x[1]); break;
+                     case 3: rhi_uniform_vec3(v->rp, nm, x[0], x[1], x[2]); break; default: rhi_uniform_vec4(v->rp, nm, x[0], x[1], x[2], x[3]); break; }
+    }
+}
+static void SetUniformi(GPU_Renderer *r, int l, int x) { (void)r; const char *n = uname(l); VProg *v = prog_active(); if (n) { prog_touch(G.cur_prog); rhi_uniform_int(v->rp, n, x); } }
+static void SetUniformiv(GPU_Renderer *r, int l, int n, int c, int *x) {
+    (void)r; const char *nm = uname(l); if (!nm || !x || n < 1 || n > 4 || c < 1) return;
+    if (n == 1 && c == 1) { SetUniformi(r, l, x[0]); return; }
+    float *f = (float *)malloc(sizeof(float) * (size_t)n * c); for (int i = 0; i < n * c; i++) f[i] = (float)x[i];
+    set_floats(nm, n, c, f); free(f);
+}
+static void SetUniformuiv(GPU_Renderer *r, int l, int n, int c, unsigned int *x) {   /* los bits tal cual: el RHI copia sin convertir si el uniforme es uint */
+    (void)r; const char *nm = uname(l); if (!nm || !x || n < 1 || n > 4 || c < 1) return;
+    float *f = (float *)malloc(sizeof(float) * (size_t)n * c); memcpy(f, x, sizeof(float) * (size_t)n * c);
+    set_floats(nm, n, c, f); free(f);
+}
+static void SetUniformui(GPU_Renderer *r, int l, unsigned int x) { SetUniformuiv(r, l, 1, 1, &x); }
+static void SetUniformf(GPU_Renderer *r, int l, float x) { (void)r; set_floats(uname(l), 1, 1, &x); }
+static void SetUniformfv(GPU_Renderer *r, int l, int n, int c, float *x) { (void)r; if (x && c > 0) set_floats(uname(l), n, c, x); }
+static void SetUniformMatrixfv(GPU_Renderer *r, int l, int n, int rr, int c, GPU_bool t, float *x) {
+    (void)r; const char *nm = uname(l); VProg *v = prog_active(); if (!nm || !x || n < 1 || rr != c || (c != 3 && c != 4)) return;
+    prog_touch(G.cur_prog);
+    for (int k = 0; k < n; k++) {
+        float m[16]; const float *s = x + (size_t)k * c * c;
+        for (int i = 0; i < c; i++) for (int j = 0; j < c; j++) m[i * c + j] = t ? s[j * c + i] : s[i * c + j];
+        char buf[96]; if (k == 0) snprintf(buf, sizeof(buf), "%s", nm); else snprintf(buf, sizeof(buf), "%.*s[%d]", (int)strcspn(nm, "["), nm, k);
+        if (c == 4) rhi_uniform_mat4(v->rp, buf, m, 1); else rhi_uniform_mat3(v->rp, buf, m);
+    }
+}
+/* lectura de uniformes: no se guarda copia aparte (casi nadie la usa) */
+static void GetUniformiv(GPU_Renderer *r, Uint32 p, int l, int *v) { (void)r; (void)p; (void)l; if (v) *v = 0; }
+static void GetUniformuiv(GPU_Renderer *r, Uint32 p, int l, unsigned int *v) { (void)r; (void)p; (void)l; if (v) *v = 0; }
+static void GetUniformfv(GPU_Renderer *r, Uint32 p, int l, float *v) { (void)r; (void)p; (void)l; if (v) *v = 0; }
+/* atributos constantes (GPU_SetAttribute*): sin soporte; la entrada que no aporta la geometria vale (0,0,0,1) */
 static void SetAttributef(GPU_Renderer *r, int l, float v) { (void)r; (void)l; (void)v; }
 static void SetAttributei(GPU_Renderer *r, int l, int v) { (void)r; (void)l; (void)v; }
 static void SetAttributeui(GPU_Renderer *r, int l, unsigned int v) { (void)r; (void)l; (void)v; }
@@ -469,8 +622,28 @@ static void Ellipse(GPU_Renderer *r, GPU_Target *t, float x, float y, float rx, 
 static void EllipseFilled(GPU_Renderer *r, GPU_Target *t, float x, float y, float rx, float ry, float deg, SDL_Color c) { (void)r; (void)deg; arc_fill(t, x, y, rx, ry, 0, 6.2831853f, c); }
 static void Sector(GPU_Renderer *r, GPU_Target *t, float x, float y, float ri, float ro, float s, float e, SDL_Color c) { arc_line(t, x, y, ro, ro, s * D2R, e * D2R, GetLineThickness(r), c); if (ri > 0) arc_line(t, x, y, ri, ri, s * D2R, e * D2R, GetLineThickness(r), c); }
 static void SectorFilled(GPU_Renderer *r, GPU_Target *t, float x, float y, float ri, float ro, float s, float e, SDL_Color c) { (void)r; (void)ri; arc_fill(t, x, y, ro, ro, s * D2R, e * D2R, c); }
-static void RectangleRound(GPU_Renderer *r, GPU_Target *t, float x1, float y1, float x2, float y2, float rad, SDL_Color c) { (void)rad; Rectangle(r, t, x1, y1, x2, y2, c); }
-static void RectangleRoundFilled(GPU_Renderer *r, GPU_Target *t, float x1, float y1, float x2, float y2, float rad, SDL_Color c) { (void)rad; RectangleFilled(r, t, x1, y1, x2, y2, c); }
+/* esquinas redondeadas: radio limitado a la mitad del lado menor, como SDL_gpu */
+static float round_norm(float *x1, float *y1, float *x2, float *y2, float rad) {
+    if (*x1 > *x2) { float k = *x1; *x1 = *x2; *x2 = k; } if (*y1 > *y2) { float k = *y1; *y1 = *y2; *y2 = k; }
+    float m = fminf(*x2 - *x1, *y2 - *y1) * 0.5f; return rad > m ? m : (rad < 0 ? 0 : rad);
+}
+static void RectangleRound(GPU_Renderer *r, GPU_Target *t, float x1, float y1, float x2, float y2, float rad, SDL_Color c) {
+    rad = round_norm(&x1, &y1, &x2, &y2, rad); if (rad < 1.0f) { Rectangle(r, t, x1, y1, x2, y2, c); return; }
+    float th = GetLineThickness(r), P = 3.14159265f;
+    line_q(t, x1 + rad, y1, x2 - rad, y1, th, c); line_q(t, x2, y1 + rad, x2, y2 - rad, th, c);
+    line_q(t, x2 - rad, y2, x1 + rad, y2, th, c); line_q(t, x1, y2 - rad, x1, y1 + rad, th, c);
+    arc_line(t, x1 + rad, y1 + rad, rad, rad, P, 1.5f * P, th, c); arc_line(t, x2 - rad, y1 + rad, rad, rad, 1.5f * P, 2 * P, th, c);
+    arc_line(t, x2 - rad, y2 - rad, rad, rad, 0, 0.5f * P, th, c); arc_line(t, x1 + rad, y2 - rad, rad, rad, 0.5f * P, P, th, c);
+}
+static void RectangleRoundFilled(GPU_Renderer *r, GPU_Target *t, float x1, float y1, float x2, float y2, float rad, SDL_Color c) {
+    rad = round_norm(&x1, &y1, &x2, &y2, rad); if (rad < 1.0f) { RectangleFilled(r, t, x1, y1, x2, y2, c); return; }
+    float P = 3.14159265f;
+    quad(t, x1 + rad, y1, x2 - rad, y1, x2 - rad, y2, x1 + rad, y2, c);                       /* centro, de arriba a abajo */
+    quad(t, x1, y1 + rad, x1 + rad, y1 + rad, x1 + rad, y2 - rad, x1, y2 - rad, c);           /* lado izquierdo */
+    quad(t, x2 - rad, y1 + rad, x2, y1 + rad, x2, y2 - rad, x2 - rad, y2 - rad, c);           /* lado derecho */
+    arc_fill(t, x1 + rad, y1 + rad, rad, rad, P, 1.5f * P, c); arc_fill(t, x2 - rad, y1 + rad, rad, rad, 1.5f * P, 2 * P, c);
+    arc_fill(t, x2 - rad, y2 - rad, rad, rad, 0, 0.5f * P, c); arc_fill(t, x1 + rad, y2 - rad, rad, rad, 0.5f * P, P, c);
+}
 static void Polygon(GPU_Renderer *r, GPU_Target *t, unsigned int n, float *v, SDL_Color c) { float th = GetLineThickness(r); for (unsigned i = 0; i < n; i++) { unsigned j = (i + 1) % n; line_q(t, v[2 * i], v[2 * i + 1], v[2 * j], v[2 * j + 1], th, c); } }
 static void Polyline(GPU_Renderer *r, GPU_Target *t, unsigned int n, float *v, SDL_Color c, GPU_bool close) { float th = GetLineThickness(r); for (unsigned i = 0; i + 1 < n; i++) line_q(t, v[2 * i], v[2 * i + 1], v[2 * i + 2], v[2 * i + 3], th, c); if (close && n > 2) line_q(t, v[2 * n - 2], v[2 * n - 1], v[0], v[1], th, c); }
 static void PolygonFilled(GPU_Renderer *r, GPU_Target *t, unsigned int n, float *v, SDL_Color c) { (void)r; for (unsigned i = 1; i + 1 < n; i++) tri(t, v[0], v[1], v[2 * i], v[2 * i + 1], v[2 * i + 2], v[2 * i + 3], c); }

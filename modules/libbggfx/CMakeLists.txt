@@ -26,39 +26,16 @@ endif()
 
 add_definitions(-D__LIBBGFGX ${EXTRA_CFLAGS})
 
-# Backend Vulkan: el RHI (g_rhi.c, siempre) y su backend Vulkan + el renderer de SDL_gpu sobre el (vulkan/), para que el 2D (y
-# libmod_3d, que usa este mismo RHI) dibujen sin OpenGL. PC: -DG3D_VULKAN=ON (build.sh lo pone en Linux y Windows); Vulkan se
-# carga en ejecucion con volk, asi que no hace falta tenerlo instalado para compilar ni para arrancar (sin el, se usa OpenGL).
-# PS5: -DG3D_VK_PS5=ON (RADV va enlazado en el titulo).
-option(G3D_VULKAN "Backend Vulkan (RHI) en PC" OFF)
-set(BGGFX_VK FALSE)
-if(G3D_VK_PS5 AND PROSPERO)
-    add_definitions(-DG3D_HAVE_VULKAN -DG3D_VK_PS5)
-    set(BGGFX_VK TRUE)
-elseif(G3D_VULKAN AND NOT PROSPERO AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT APPLE AND NOT VITA)
-    add_definitions(-DG3D_HAVE_VULKAN)
-    set(BGGFX_VK TRUE)
-endif()
-
-include_directories(${SDL2_INCLUDE_DIR} ${SDL2_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/core/include ${CMAKE_SOURCE_DIR}/core/bgdrtm ${CMAKE_SOURCE_DIR}/modules/libsdlhandler ${CMAKE_SOURCE_DIR}/modules/libbggfx ${SDL_GPU_INCLUDE_DIR} ${INCLUDE_DIRECTORIES} ${CMAKE_SOURCE_DIR}/vendor/theoraplay ${FREETYPE_INCLUDE_DIRS})
+include_directories(${SDL2_INCLUDE_DIR} ${SDL2_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/core/include ${CMAKE_SOURCE_DIR}/core/bgdrtm ${CMAKE_SOURCE_DIR}/modules/libsdlhandler ${CMAKE_SOURCE_DIR}/modules/libbggfx ${CMAKE_SOURCE_DIR}/modules/libbggpu ${SDL_GPU_INCLUDE_DIR} ${INCLUDE_DIRECTORIES} ${CMAKE_SOURCE_DIR}/vendor/theoraplay ${FREETYPE_INCLUDE_DIRS})
 
 if(PROSPERO)
     include_directories(${PS5_OPENGL_SDK_ROOT}/include)
-endif()
-if(BGGFX_VK)
-    include_directories(${CMAKE_SOURCE_DIR}/vendor/vulkan)
 endif()
 
 file(GLOB SOURCES_LIBBGGFX
      "${CMAKE_SOURCE_DIR}/modules/libbggfx/*.c"
      "${CMAKE_SOURCE_DIR}/vendor/theoraplay/theoraplay.c"
      )
-if(BGGFX_VK)
-    list(APPEND SOURCES_LIBBGGFX
-         "${CMAKE_SOURCE_DIR}/modules/libbggfx/vulkan/g_rhi_vk.c"
-         "${CMAKE_SOURCE_DIR}/modules/libbggfx/vulkan/g_gpu_vk.c"
-         "${CMAKE_SOURCE_DIR}/vendor/vulkan/volk.c")
-endif()
 
 # No FreeType2 on PROSPERO (see above) - swap the real TTF backend for the no-op stub,
 # same pattern as the Theora stub right below.
@@ -116,7 +93,7 @@ if(PROSPERO)
     # resolved at eboot-packaging time (see libmod_3d's CMakeLists.txt for the
     # same note) - SDL_GPU_LIBRARY itself links here since it's genuinely a
     # dependency of this module's own code (g_video.c etc.), same as SDL2.
-    target_link_libraries(bggfx ${SDL2_LIBRARY} ${SDL_GPU_LIBRARY} -L${CMAKE_SOURCE_DIR}/bin bgdrtm ${STDLIBSFLAGS} sdlhandler)
+    target_link_libraries(bggfx ${SDL2_LIBRARY} ${SDL_GPU_LIBRARY} -L${CMAKE_SOURCE_DIR}/bin bgdrtm ${STDLIBSFLAGS} sdlhandler bggpu)
 else()
     set(THEORA_LIBS)
     if(THEORA_REAL)
@@ -126,8 +103,5 @@ else()
             set(THEORA_LIBS ${THEORADEC_LIBRARY} ${VORBIS_LIBRARY} ${OGG_LIBRARY})
         endif()
     endif()
-    target_link_libraries(bggfx ${SDL2_LIBRARY} ${SDL2_LIBRARIES} ${SDL_GPU_LIBRARY} -L${CMAKE_SOURCE_DIR}/bin bgdrtm ${OGL_LIB} ${STDLIBSFLAGS} ${ANDROID_PATH_LIB} ${THEORA_LIBS} sdlhandler ${FREETYPE_LIBRARIES})
-endif()
-if(BGGFX_VK AND NOT PROSPERO)
-    target_link_libraries(bggfx ${CMAKE_DL_LIBS})   # volk.c (dlopen en Linux)
+    target_link_libraries(bggfx ${SDL2_LIBRARY} ${SDL2_LIBRARIES} ${SDL_GPU_LIBRARY} -L${CMAKE_SOURCE_DIR}/bin bgdrtm ${OGL_LIB} ${STDLIBSFLAGS} ${ANDROID_PATH_LIB} ${THEORA_LIBS} sdlhandler bggpu ${FREETYPE_LIBRARIES})
 endif()
