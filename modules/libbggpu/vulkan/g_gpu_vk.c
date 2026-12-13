@@ -265,8 +265,6 @@ static GPU_Image *CreateImage(GPU_Renderer *r, Uint16 w, Uint16 h, GPU_FormatEnu
 }
 static GPU_Image *CreateImageUsingTexture(GPU_Renderer *r, GPU_TextureHandle h, GPU_bool own) { (void)r; (void)h; (void)own; return NULL; }
 static GPU_Image *CreateAliasImage(GPU_Renderer *r, GPU_Image *im) { (void)r; if (!im) return NULL; GPU_Image *a = (GPU_Image *)SDL_malloc(sizeof(GPU_Image)); *a = *im; a->is_alias = GPU_TRUE; a->refcount = 1; a->target = NULL; return a; }
-static GPU_bool SaveImage(GPU_Renderer *r, GPU_Image *im, const char *f, GPU_FileFormatEnum fmt) { (void)r; (void)im; (void)f; (void)fmt; return GPU_FALSE; }
-static GPU_Image *CopyImage(GPU_Renderer *r, GPU_Image *im) { (void)r; (void)im; return NULL; }
 
 /* convierte una region de un SDL_Surface a RGBA8 contiguo */
 static unsigned char *surf_rgba(SDL_Surface *s, const GPU_Rect *rc, int *w, int *h) {
@@ -310,7 +308,6 @@ static GPU_Image *CopyImageFromSurface(GPU_Renderer *r, SDL_Surface *s, GPU_Rect
     GPU_Image *im = CreateImage(r, (Uint16)w, (Uint16)h, GPU_FORMAT_RGBA); if (!im) return NULL;
     UpdateImage(r, im, NULL, s, sr); return im;
 }
-static GPU_Image *CopyImageFromTarget(GPU_Renderer *r, GPU_Target *t) { (void)r; (void)t; return NULL; }
 /* Lectura de la GPU (capturas, get_pixel de mapas en GPU, pathfinding...): por rhi_vk_read_pixels, que espera a la GPU. */
 static rhi_texture *target_tex(GPU_Target *t) {      /* NULL = la pantalla */
     TData *d = tdata(t); if (!d || d->is_window) return NULL;
@@ -336,6 +333,24 @@ static SDL_Surface *CopySurfaceFromImage(GPU_Renderer *r, GPU_Image *im) {
     (void)r; if (!im || !idata(im)) return NULL;
     return read_surface(idata(im)->tex, im->using_virtual_resolution ? im->texture_w : im->w, im->using_virtual_resolution ? im->texture_h : im->h);
 }
+/* Guardar y copiar imagenes: se leen de la GPU (read_surface) y se guardan con el escritor de SDL_gpu o se suben a una imagen nueva */
+static GPU_bool SaveImage(GPU_Renderer *r, GPU_Image *im, const char *f, GPU_FileFormatEnum fmt) {
+    if (!f) return GPU_FALSE;
+    SDL_Surface *s = CopySurfaceFromImage(r, im); if (!s) return GPU_FALSE;
+    GPU_bool ok = GPU_SaveSurface(s, f, fmt); SDL_FreeSurface(s); return ok;
+}
+static GPU_Image *copy_from_surface(GPU_Renderer *r, SDL_Surface *s, const GPU_Image *like) {
+    if (!s) return NULL;
+    GPU_Image *im = CopyImageFromSurface(r, s, NULL); SDL_FreeSurface(s);
+    if (im && like) {
+        im->filter_mode = like->filter_mode; im->wrap_mode_x = like->wrap_mode_x; im->wrap_mode_y = like->wrap_mode_y; set_sampler(im);
+        im->color = like->color; im->use_blending = like->use_blending; im->blend_mode = like->blend_mode;
+        im->anchor_x = like->anchor_x; im->anchor_y = like->anchor_y; im->snap_mode = like->snap_mode;
+    }
+    return im;
+}
+static GPU_Image *CopyImage(GPU_Renderer *r, GPU_Image *im) { return im ? copy_from_surface(r, CopySurfaceFromImage(r, im), im) : NULL; }
+static GPU_Image *CopyImageFromTarget(GPU_Renderer *r, GPU_Target *t) { return t ? copy_from_surface(r, CopySurfaceFromTarget(r, t), NULL) : NULL; }
 static void FreeTarget(GPU_Renderer *r, GPU_Target *t);
 static void FreeImage(GPU_Renderer *r, GPU_Image *im) {
     if (!im) return; if (--im->refcount > 0) return;

@@ -347,9 +347,9 @@ void gr_draw_frame() {
 #endif
 #ifdef USE_SDL2_GPU
     {   /* BGD_SHOT=N: guarda /tmp/shot_<k>.bmp cada N fotogramas (hasta 12) con lo que se ha dibujado (diagnostico sin captura de pantalla) */
-        static int shot_every = -1, shot_frame = 0, shot_n = 0;
-        if ( shot_every < 0 ) { const char * e = getenv( "BGD_SHOT" ); shot_every = e ? atoi( e ) : 0; }
-        if ( shot_every > 0 && ++shot_frame % shot_every == 0 && shot_n < 12 ) {
+        static int shot_every = -1, shot_frame = 0, shot_n = 0, shot_from = 0;     /* BGD_SHOT_FROM=F: empieza en el fotograma F */
+        if ( shot_every < 0 ) { const char * e = getenv( "BGD_SHOT" ); shot_every = e ? atoi( e ) : 0; e = getenv( "BGD_SHOT_FROM" ); shot_from = e ? atoi( e ) : 0; }
+        if ( shot_every > 0 && ++shot_frame > shot_from && ( shot_frame - shot_from ) % shot_every == 0 && shot_n < 12 ) {
             SDL_Surface * sh = GPU_CopySurfaceFromTarget( gRenderer );
             if ( sh ) {
                 char fn[64];

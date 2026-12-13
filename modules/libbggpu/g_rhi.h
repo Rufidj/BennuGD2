@@ -304,7 +304,10 @@ extern const rhi_backend_ops rhi_vk_ops;   /* solo si se compila con G3D_HAVE_VU
 int rhi_vk_available(void);                 /* 0 = no hay cargador de Vulkan (libvulkan / vulkan-1.dll) en este equipo */
 int rhi_vk_init(void *sdl_window);          /* SDL_Window creada con SDL_WINDOW_VULKAN; 0 = ok */
 const char *rhi_vk_device_name(void);       /* la GPU elegida (tras rhi_vk_init) */
+int rhi_vk_has_compute(void);                /* compute con imagenes de almacenamiento */
+int rhi_vk_has_tessellation(void);
 int rhi_vk_max_texture_size(void);
+void rhi_vk_set_vsync(int mode);       /* 1 = FIFO, 0 = sin esperar, -1 = adaptativa (como SDL_GL_SetSwapInterval) */
 void rhi_vk_resize(void);                     /* la ventana cambio de tamano: la swapchain se rehace al empezar el siguiente fotograma */
 int rhi_vk_screen_flip_h(void);             /* alto de la pantalla si el destino actual es ella (su origen de gl_FragCoord es arriba), si no 0 */
 void rhi_vk_begin_frame(void);

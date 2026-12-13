@@ -58,7 +58,7 @@ int bggpu_max_texture_size( void ) {
 
 void bggpu_set_vsync( int mode ) {
 #ifdef G3D_HAVE_VULKAN
-    if ( g_gpu_rhi_active() ) return;   /* Vulkan: la sincronia la lleva la swapchain (FIFO) */
+    if ( g_gpu_rhi_active() ) { rhi_vk_set_vsync( mode ); return; }   /* Vulkan: modo de presentacion de la swapchain */
 #endif
     if ( mode < 0 ) { if ( SDL_GL_SetSwapInterval( -1 ) == -1 ) SDL_GL_SetSwapInterval( 1 ); }
     else SDL_GL_SetSwapInterval( mode ? 1 : 0 );
