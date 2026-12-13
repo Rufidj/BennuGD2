@@ -330,7 +330,8 @@ static void vk_buffer_update(rhi_buffer *b, size_t off, size_t size, const void 
     if (off + size > b->size) return;
     if (b->dev) {
         b->nupd++; dbg_upd_dev++;
-        if (b->nupd >= 3 && off == 0 && size == b->size) {   /* "estatico" que se reescribe entero cada poco (skinning por CPU): a memoria del sistema, como los dinamicos */
+        static int demote = -1; if (demote < 0) demote = getenv("G3D_VK_DEMOTE") != NULL;
+        if (demote && b->nupd >= 3 && off == 0 && size == b->size) {   /* "estatico" que se reescribe entero cada poco (skinning por CPU): a memoria del sistema, como los dinamicos */
             defer_destroy(D_BUFFER, (uint64_t)b->buf, (uint64_t)b->mem); b->dev = 0;
             mk_buffer(b->cap, buf_use(b->kind) | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &b->buf, &b->mem, &b->map);
             memcpy(b->map, data, size); b->stamp = V.frame_no; return;
