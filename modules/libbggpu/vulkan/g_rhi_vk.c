@@ -19,6 +19,57 @@
    (como en la plantilla PS5_VulkanTemplate); la superficie es VK_KHR_display (no hay SDL_Vulkan). */
 #include "volk.h"
 extern PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance, const char *);
+/* Diagnostico de cuelgues en la consola (no hay depurador): rip, direccion del fallo y posibles direcciones de retorno de la pila
+   (el titulo se carga en 0x400000; con addr2line sobre el ELF enlazado se sabe donde fue). */
+#include <signal.h>
+#include <ucontext.h>
+#include <string.h>
+#include <stdio.h>
+int sceKernelGetModuleList(int *handles, size_t max, size_t *num);
+int sceKernelGetModuleInfo(int handle, void *info);
+static void vk_ps5_crash(int sig, siginfo_t *si, void *uc_) {
+    ucontext_t *uc = (ucontext_t *)uc_;
+    unsigned long rip = (unsigned long)uc->uc_mcontext.mc_rip, rsp = (unsigned long)uc->uc_mcontext.mc_rsp;
+    fprintf(stderr, "CRASH signal %d fallo en %p rip %#lx rsp %#lx rbp %#lx rdi %#lx rsi %#lx (ref rhi_vk_init=%p)\n", sig, si ? si->si_addr : NULL, rip, rsp,
+            (unsigned long)uc->uc_mcontext.mc_rbp, (unsigned long)uc->uc_mcontext.mc_rdi, (unsigned long)uc->uc_mcontext.mc_rsi, (void *)rhi_vk_init);
+    if (rsp >= 0x100000 && (rsp & 7) == 0) {
+        const unsigned long *sp = (const unsigned long *)rsp;
+        for (int i = 0, n = 0; i < 2048 && n < 40; i++)
+            if (sp[i] >= 0x400000 && sp[i] < 0x8000000) { fprintf(stderr, "CRASH   pila[%d] %#lx\n", i, sp[i]); n++; }
+    }
+    fflush(stderr);
+    {   /* modulos cargados: a cual pertenece rip */
+        int h[256]; size_t n = 0;
+        if (sceKernelGetModuleList(h, 256, &n) == 0)
+            for (size_t i = 0; i < n; i++) {
+                static uint8_t inf[0x160]; memset(inf, 0, sizeof(inf)); *(uint64_t *)inf = sizeof(inf);
+                if (sceKernelGetModuleInfo(h[i], inf) != 0) continue;
+                fprintf(stderr, "CRASH modulo %.40s:", (const char *)inf + 8);
+                for (int k = 0; k < 4; k++) { const uint8_t *sg = inf + 264 + k * 16; fprintf(stderr, " %p+%#x", *(void * const *)sg, *(const uint32_t *)(sg + 8)); }
+                fputc('\n', stderr);
+            }
+    }
+    {   /* cadena de marcos desde rbp, y lo que hay alrededor de rbp que parezca codigo */
+        unsigned long bp = (unsigned long)uc->uc_mcontext.mc_rbp;
+        for (int i = 0; i < 24 && bp >= 0x100000 && (bp & 7) == 0; i++) {
+            const unsigned long *f = (const unsigned long *)bp;
+            fprintf(stderr, "CRASH   marco[%d] rbp %#lx ret %#lx\n", i, bp, f[1]);
+            if (f[0] <= bp || f[0] - bp > 0x100000) break;
+            bp = f[0];
+        }
+        bp = (unsigned long)uc->uc_mcontext.mc_rbp;
+        if (bp >= 0x100000 && (bp & 7) == 0) {
+            const unsigned long *sp = (const unsigned long *)(bp - 512);
+            for (int i = 0, n = 0; i < 1024 && n < 40; i++)
+                if ((sp[i] >= 0x400000 && sp[i] < 0x8000000) || (sp[i] >> 32) == 0x20) { fprintf(stderr, "CRASH   rbp%+d %#lx\n", (i - 64) * 8, sp[i]); n++; }
+        }
+    }
+    fflush(stderr); signal(sig, SIG_DFL); raise(sig);
+}
+static void vk_ps5_crash_install(void) {
+    struct sigaction sa; memset(&sa, 0, sizeof(sa)); sa.sa_sigaction = vk_ps5_crash; sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
+}
 #else
 /* PC: Vulkan se carga en ejecucion (volk, con el vkGetInstanceProcAddr del cargador que abre SDL): si el equipo no tiene
    Vulkan, BennuGD2 arranca igual y el 2D vuelve a OpenGL. Enlazar libvulkan haria que ni siquiera cargase libbggfx. */
@@ -389,8 +440,10 @@ static void vk_geometry_destroy(rhi_geometry *g) { free(g); }
 static void vk_geometry_unbind(void) {}
 
 /* ============================ Texturas ============================ */
+#define SMP_CACHE 256
+static struct { VkSamplerCreateInfo ci; VkSampler s; } smp_cache[SMP_CACHE]; static int n_smp_cache;
 static VkSampler make_sampler(const rhi_sampler_desc *s, uint32_t levels) {
-    VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    VkSamplerCreateInfo si; memset(&si, 0, sizeof(si)); si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     si.magFilter = s->mag_filter == RHI_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     si.minFilter = s->min_filter == RHI_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     si.mipmapMode = s->mip_mode == RHI_MIP_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -399,8 +452,15 @@ static VkSampler make_sampler(const rhi_sampler_desc *s, uint32_t levels) {
     si.addressModeU = am[0]; si.addressModeV = am[1]; si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     si.maxLod = s->mip_mode == RHI_MIP_LINEAR ? (float)levels : 0.25f;
-    VkSampler out; VKC(vkCreateSampler(V.dev, &si, NULL, &out)); return out;
+    /* compartidos: hay pocas combinaciones distintas, y crear uno por textura superaba maxSamplerAllocationCount (4000) en un
+       juego grande; en PS5 eso rompia el controlador (cuelgue al cambiar de escena) */
+    for (int i = 0; i < n_smp_cache; i++) if (!memcmp(&smp_cache[i].ci, &si, sizeof(si))) return smp_cache[i].s;
+    VkSampler out; VKC(vkCreateSampler(V.dev, &si, NULL, &out));
+    if (n_smp_cache < SMP_CACHE) { smp_cache[n_smp_cache].ci = si; smp_cache[n_smp_cache].s = out; n_smp_cache++; }
+    else { static int avisado; if (!avisado++) fprintf(stderr, "RHI-VK: mas de %d samplers distintos\n", SMP_CACHE); }
+    return out;
 }
+static void smp_cache_free(void) { for (int i = 0; i < n_smp_cache; i++) vkDestroySampler(V.dev, smp_cache[i].s, NULL); n_smp_cache = 0; }
 static rhi_texture *tex_alloc(rhi_format fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, int cube, VkImageUsageFlags usage, const rhi_sampler_desc *sd) {
     rhi_texture *t = calloc(1, sizeof(*t));
     t->fmt = fmt; t->vkfmt = vk_format(fmt); t->w = w; t->h = h; t->levels = levels ? levels : 1; t->layers = cube ? 6 : (layers ? layers : 1); t->cube = cube; t->owned = 1;
@@ -1259,7 +1319,7 @@ int rhi_vk_max_texture_size(void) { return V.ready ? (int)V.props.limits.maxImag
 /* Si el arranque falla a medias se deshace lo creado: el 2D vuelve entonces a OpenGL en una ventana nueva. */
 static int init_fail(const char *why) {
     fprintf(stderr, "RHI-VK: %s\n", why);
-    if (V.dev) { vkDeviceWaitIdle(V.dev); vkDestroyDevice(V.dev, NULL); V.dev = VK_NULL_HANDLE; }
+    if (V.dev) { vkDeviceWaitIdle(V.dev); smp_cache_free(); vkDestroyDevice(V.dev, NULL); V.dev = VK_NULL_HANDLE; }
     if (V.surf) { vkDestroySurfaceKHR(V.inst, V.surf, NULL); V.surf = VK_NULL_HANDLE; }
     if (V.inst) { vkDestroyInstance(V.inst, NULL); V.inst = VK_NULL_HANDLE; }
     return -1;
@@ -1267,6 +1327,7 @@ static int init_fail(const char *why) {
 int rhi_vk_init(void *sdl_window) {
     memset(&V, 0, sizeof(V)); V.win = (SDL_Window *)sdl_window;
 #ifdef G3D_VK_PS5
+    vk_ps5_crash_install();
     if (volkInitializeCustom) volkInitializeCustom(vk_icdGetInstanceProcAddr);
     const char *ext[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_DISPLAY_EXTENSION_NAME }; unsigned ne = 2;
 #else
@@ -1489,7 +1550,7 @@ static void vk_bind_tex_id(uint32_t id, int unit) { vk_texture_bind((rhi_texture
 static uint32_t vk_buffer_id(const rhi_buffer *b) { return b->id; }
 static uint32_t vk_geometry_vao(const rhi_geometry *g) { return g->id; }
 static void vk_texture_set_sampler(rhi_texture *t, const rhi_sampler_desc *sd) {
-    t->sd = *sd; t->smp = make_sampler(sd, t->levels);   /* el VkSampler anterior se deja vivir (pocos y baratos) */
+    t->sd = *sd; t->smp = make_sampler(sd, t->levels);   /* compartido (ver make_sampler) */
 }
 static rhi_texture *vk_target_color(rhi_target *t) { return t->color; }
 static rhi_texture *vk_target_depth(rhi_target *t) { return t->depth; }
