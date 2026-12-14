@@ -110,6 +110,7 @@ struct rhi_texture {
     VkImageAspectFlags aspect; VkImageLayout layout; VkImageView att_view; uint32_t att_level, att_layer;
     rhi_sampler_desc sd;
     VkImageView sview; uint32_t sview_level; int sview_layered;   /* vista de almacenamiento (compute): un solo nivel */
+    int rt_slot;                  /* trazado de rayos: hueco+1 en la tabla de texturas de los reflejos (0 = ninguno) */
 };
 
 struct rhi_target {
@@ -195,6 +196,7 @@ static void mk_buffer(VkDeviceSize size, VkBufferUsageFlags use, VkBuffer *b, Vk
 }
 enum { D_BUFFER = 1, D_IMAGE, D_VIEW, D_PIPE, D_SAMPLER_NONE, D_AS, D_RTSUB };
 static void rt_sub_free(uint32_t t);   /* g_rhi_vk_rt.c: devuelve un trozo de memoria del RT */
+static void rt_tex_forget(rhi_texture *t);   /* g_rhi_vk_rt.c: la textura deja la tabla de los reflejos */
 static void defer_destroy(int kind, uint64_t h1, uint64_t h2) {
     if (V.ndefer == V.capdefer) { V.capdefer = V.capdefer ? V.capdefer * 2 : 256; V.defer = realloc(V.defer, V.capdefer * sizeof(*V.defer)); }
     V.defer[V.ndefer].kind = kind; V.defer[V.ndefer].h1 = h1; V.defer[V.ndefer].h2 = h2; V.defer[V.ndefer].stamp = V.frame_no; V.ndefer++;
@@ -572,6 +574,7 @@ static VkImageView storage_view(rhi_texture *t, uint32_t level, int layered) {
 }
 static void tex_free(rhi_texture *t) {
     idreg_del(&g_ids_tex, t->id);
+    rt_tex_forget(t);
     if (!t->owned) return;
     defer_destroy(D_VIEW, (uint64_t)t->view, 0); if (t->sview) defer_destroy(D_VIEW, (uint64_t)t->sview, 0); if (t->att_view) defer_destroy(D_VIEW, (uint64_t)t->att_view, 0);
     defer_destroy(D_IMAGE, (uint64_t)t->img, (uint64_t)t->mem);
@@ -866,8 +869,8 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     if (p->as_b1) { sb[ns].binding = (uint32_t)(p->as_b1 - 1); sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR; sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++; }
     VkDescriptorSetLayoutCreateInfo l1 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, (uint32_t)ns, sb };
     VKC(vkCreateDescriptorSetLayout(V.dev, &l1, NULL, &p->dsl1));
-    VkDescriptorSetLayout ls[2] = { p->dsl0, p->dsl1 };
-    VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 2, ls };
+    VkDescriptorSetLayout ls[3] = { p->dsl0, p->dsl1, RT.dsl2 };   /* set 2: tabla de instancias y texturas de los reflejos (solo con TLAS) */
+    VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, p->as_b1 && RT.dsl2 ? 3 : 2, ls };
     VKC(vkCreatePipelineLayout(V.dev, &pli, NULL, &p->pl));
     VkDescriptorSetLayout sl[FRAMES] = { p->dsl0, p->dsl0 };
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.lpool, FRAMES, sl };
@@ -1110,6 +1113,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     }
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 0, 1, &p->set0[V.cur], 1, &doff);
     if (s1 && !(same_s1 && V.lst.pl == p->pl)) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 1, 1, &s1, 0, NULL);
+    if (p->as_b1 && RT.dsl2) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 2, 1, &RT.set2[V.cur], 0, NULL);
     V.lst.pl = p->pl;
     if (s1 && !same_s1) { V.lst.s1 = s1; V.lst.s1p = p; V.lst.s1n = nsig; memcpy(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0])); }
     /* 4. vertices e indices */
@@ -1184,6 +1188,7 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->cpipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 0, 1, &p->set0[V.cur], 1, &doff);
     if (s1) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 1, 1, &s1, 0, NULL);
+    if (p->as_b1 && RT.dsl2) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 2, 1, &RT.set2[V.cur], 0, NULL);
     vkCmdDispatch(cb, (uint32_t)x, (uint32_t)y, (uint32_t)z); pq_mark("compute");
     vk_image_barrier();
 }

@@ -19,8 +19,11 @@ struct rhi_blas {
     uint32_t nv, ntri; int dynamic, built;
     /* solo dinamicas: posiciones (una copia por fotograma en vuelo), indices y memoria de trabajo propias */
     VkBuffer vb[FRAMES]; rt_mem vm[FRAMES]; void *vmap[FRAMES]; VkDeviceAddress vaddr[FRAMES];
-    VkBuffer ib; rt_mem im; VkDeviceAddress iaddr;
     VkBuffer sb; rt_mem sm; VkDeviceAddress saddr;
+    int last_f;                               /* dinamicas: copia de posiciones del ultimo reajuste */
+    /* geometria en la memoria de la GPU (entrada de la construccion y lo que leen los reflejos al chocar):
+       [posiciones xyz (solo estaticas)][indices uint32][uv] */
+    VkBuffer gb; rt_mem gm; VkDeviceAddress gpos, gidx, guv;
 };
 
 static struct {
@@ -31,6 +34,11 @@ static struct {
     VkBuffer ib[FRAMES]; rt_mem im[FRAMES]; void *imap[FRAMES]; VkDeviceAddress iaddr[FRAMES]; uint32_t icap[FRAMES];
     VkAccelerationStructureInstanceKHR *inst; uint32_t ninst, capinst;
     uint64_t pre_frame;                       /* fotograma en que ya se puso la barrera previa a las construcciones */
+    /* reflejos: tabla de instancias (una por fotograma en vuelo) y texturas sin enlazar (indexadas en el shader), en el set 2 */
+    int refl; uint32_t maxtex;
+    VkDescriptorSetLayout dsl2; VkDescriptorPool dpool2; VkDescriptorSet set2[FRAMES];
+    VkBuffer xb[FRAMES]; rt_mem xm[FRAMES]; void *xmap[FRAMES];
+    uint32_t ntex, *tfree, ntfree; struct { uint32_t slot; uint64_t frame; } *tpend; uint32_t ntpend, captpend;
     int nbuild_blas, nrefit;                  /* estadistica del fotograma (G3D_VK_FPS) */
 } RT;
 /* Memoria del RT: subasignada de bloques grandes. Con un vkAllocateMemory por buffer (4 por BLAS, ~1500 en la seleccion de
@@ -155,8 +163,9 @@ static void rt_blas_record(rhi_blas *b, VkDeviceAddress vaddr, VkDeviceAddress i
     if (update) RT.nrefit++; else RT.nbuild_blas++;
 }
 
-/* pos: x,y,z de cada vertice cada 'stride' bytes (G3DVertex: 32); idx: triangulos (nidx multiplo de 3) */
-rhi_blas *rhi_vk_blas_create(const float *pos, size_t stride, uint32_t nv, const uint32_t *idx, uint32_t nidx, int dynamic) {
+/* pos: x,y,z de cada vertice cada 'stride' bytes (G3DVertex: 32); uv: u,v con el mismo paso (NULL: sin textura en los
+   reflejos); idx: triangulos (nidx multiplo de 3) */
+rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, uint32_t nv, const uint32_t *idx, uint32_t nidx, int dynamic) {
     if (!rhi_vk_rt_supported() || !pos || !idx || nv < 3 || nidx < 3) return NULL;
     rhi_blas *b = calloc(1, sizeof(*b)); b->nv = nv; b->ntri = nidx / 3; b->dynamic = dynamic;
     /* tamanos */
@@ -177,49 +186,98 @@ rhi_blas *rhi_vk_blas_create(const float *pos, size_t stride, uint32_t nv, const
     if (vkCreateAccelerationStructureKHR(V.dev, &ci, NULL, &b->as) != VK_SUCCESS) { rt_buf_defer(&b->buf, &b->mem, NULL); free(b); return NULL; }
     VkAccelerationStructureDeviceAddressInfoKHR ai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, 0, b->as };
     b->addr = vkGetAccelerationStructureDeviceAddressKHR(V.dev, &ai);
-    /* entradas (memoria del sistema: la GPU las lee al construir) y memoria de trabajo */
-    const VkBufferUsageFlags in_use = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    VkBuffer vb, ib, sb; rt_mem vm, im, sm; void *vmap, *imap; VkDeviceAddress va, ia, sa;
+    /* geometria: se escribe en un buffer intermedio y se copia a la memoria de la GPU, de donde la lee la construccion
+       (y los reflejos: indices y uv para la textura del punto de choque, posiciones para su normal) */
+    VkDeviceSize opos = 0, oidx = dynamic ? 0 : ((VkDeviceSize)nv * 12 + 15) & ~(VkDeviceSize)15;
+    VkDeviceSize ouv = (oidx + (VkDeviceSize)nidx * 4 + 15) & ~(VkDeviceSize)15, gsz = ouv + (uv ? (VkDeviceSize)nv * 8 : 0);
+    VkBuffer st, vb = VK_NULL_HANDLE, sb; rt_mem stm, vm = 0, sm; void *stmap, *vmap = NULL; VkDeviceAddress sta, va = 0, sa;
     VkDeviceSize scr = (dynamic && sz.updateScratchSize > sz.buildScratchSize ? sz.updateScratchSize : sz.buildScratchSize) + RT.scratch_align;
-    if (rt_buf((VkDeviceSize)nv * 12, in_use, 1, &vb, &vm, &vmap, &va) || rt_buf((VkDeviceSize)nidx * 4, in_use, 1, &ib, &im, &imap, &ia)
-        || rt_buf(scr, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, &sb, &sm, NULL, &sa)) { fprintf(stderr, "RHI-VK: sin memoria para una BLAS\n"); return b; }
-    rt_pack(vmap, pos, stride, nv); memcpy(imap, idx, (size_t)b->ntri * 12);
-    imap = NULL;
-    rt_blas_record(b, va, ia, rt_align(sa), 0); b->built = 1;
-    if (dynamic) {   /* se queda con todo: la copia 0 de posiciones es la de este fotograma */
-        int f = V.cur; b->vb[f] = vb; b->vm[f] = vm; b->vmap[f] = vmap; b->vaddr[f] = va;
-        b->ib = ib; b->im = im; b->iaddr = ia; b->sb = sb; b->sm = sm; b->saddr = rt_align(sa);
-    } else {         /* estatica: las entradas y la memoria de trabajo se sueltan cuando la GPU haya construido */
-        rt_buf_defer(&vb, &vm, &vmap); rt_buf_defer(&ib, &im, NULL); rt_buf_defer(&sb, &sm, NULL);
-    }
+    if (rt_buf(gsz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1, &st, &stm, &stmap, &sta)) { fprintf(stderr, "RHI-VK: sin memoria para una BLAS\n"); return b; }
+    if (rt_buf(gsz, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, &b->gb, &b->gm, NULL, &b->gpos)
+        || (dynamic && rt_buf((VkDeviceSize)nv * 12, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1, &vb, &vm, &vmap, &va))
+        || rt_buf(scr, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, &sb, &sm, NULL, &sa)) { rt_buf_defer(&st, &stm, &stmap); fprintf(stderr, "RHI-VK: sin memoria para una BLAS\n"); return b; }
+    char *g = (char *)stmap;
+    if (!dynamic) rt_pack((float *)(g + opos), pos, stride, nv);
+    memcpy(g + oidx, idx, (size_t)b->ntri * 12);
+    if (uv) { float *u = (float *)(g + ouv); size_t sf = stride / sizeof(float); for (uint32_t i = 0; i < nv; i++) { u[i * 2] = uv[i * sf]; u[i * 2 + 1] = uv[i * sf + 1]; } }
+    VkDeviceAddress g0 = b->gpos; b->gidx = g0 + oidx; b->guv = uv ? g0 + ouv : 0; if (dynamic) b->gpos = 0;
+    VkCommandBuffer cb = rt_begin();
+    VkBufferCopy cr = { 0, 0, gsz }; vkCmdCopyBuffer(cb, st, b->gb, 1, &cr);
+    rt_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | RT_SHADER_STAGES,
+               VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_SHADER_READ_BIT);
+    rt_buf_defer(&st, &stm, &stmap);
+    if (dynamic) rt_pack(vmap, pos, stride, nv);
+    rt_blas_record(b, dynamic ? va : g0 + opos, b->gidx, rt_align(sa), 0); b->built = 1;
+    if (dynamic) {   /* se queda con la memoria de trabajo (reajustes); la copia de posiciones de este fotograma es la primera */
+        int f = V.cur; b->vb[f] = vb; b->vm[f] = vm; b->vmap[f] = vmap; b->vaddr[f] = va; b->last_f = f;
+        b->sb = sb; b->sm = sm; b->saddr = rt_align(sa);
+    } else rt_buf_defer(&sb, &sm, NULL);   /* estatica: la memoria de trabajo se suelta cuando la GPU haya construido */
     return b;
 }
 /* dinamica: posiciones nuevas (misma topologia y mismo numero de vertices) -> refit en este fotograma */
 void rhi_vk_blas_update(rhi_blas *b, const float *pos, size_t stride) {
     if (!b || !b->dynamic || !b->built || !pos) return;
     int f = V.cur;
-    if (!b->vb[f] && rt_buf((VkDeviceSize)b->nv * 12, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 1, &b->vb[f], &b->vm[f], &b->vmap[f], &b->vaddr[f])) return;
+    if (!b->vb[f] && rt_buf((VkDeviceSize)b->nv * 12, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1, &b->vb[f], &b->vm[f], &b->vmap[f], &b->vaddr[f])) return;
     rt_pack(b->vmap[f], pos, stride, b->nv);
-    rt_blas_record(b, b->vaddr[f], b->iaddr, b->saddr, 1);
+    rt_blas_record(b, b->vaddr[f], b->gidx, b->saddr, 1); b->last_f = f;
 }
 void rhi_vk_blas_destroy(rhi_blas *b) {
     if (!b) return;
     if (b->as) defer_destroy(D_AS, (uint64_t)b->as, 0);
     rt_buf_defer(&b->buf, &b->mem, NULL);
     for (int f = 0; f < FRAMES; f++) rt_buf_defer(&b->vb[f], &b->vm[f], &b->vmap[f]);
-    rt_buf_defer(&b->ib, &b->im, NULL); rt_buf_defer(&b->sb, &b->sm, NULL);
+    rt_buf_defer(&b->gb, &b->gm, NULL); rt_buf_defer(&b->sb, &b->sm, NULL);
     free(b);
 }
 
+/* --- texturas de los reflejos: un hueco por textura en un array del set 2 (sin enlazar: el shader indexa con el de la
+   instancia). Un hueco liberado no se reusa hasta que la GPU ha acabado los fotogramas que podian leerlo. */
+static void rt_tex_forget(rhi_texture *t) {
+    if (!t || !t->rt_slot) return;
+    if (RT.ntpend == RT.captpend) { RT.captpend = RT.captpend ? RT.captpend * 2 : 64; RT.tpend = realloc(RT.tpend, RT.captpend * sizeof(*RT.tpend)); }
+    RT.tpend[RT.ntpend].slot = (uint32_t)t->rt_slot - 1; RT.tpend[RT.ntpend].frame = V.frame_no; RT.ntpend++;
+    t->rt_slot = 0;
+}
+int rhi_vk_rt_texture_slot(rhi_texture *t) {
+    if (!RT.refl || !t || !t->view || t->cube || t->depth || t->layers > 1) return -1;
+    if (t->rt_slot) return t->rt_slot - 1;
+    for (uint32_t i = 0; i < RT.ntpend; ) {    /* huecos ya fuera de uso */
+        if (RT.tpend[i].frame + FRAMES < V.frame_no) { RT.tfree = realloc(RT.tfree, (RT.ntfree + 1) * sizeof(uint32_t)); RT.tfree[RT.ntfree++] = RT.tpend[i].slot; RT.tpend[i] = RT.tpend[--RT.ntpend]; }
+        else i++;
+    }
+    uint32_t slot;
+    if (RT.ntfree) slot = RT.tfree[--RT.ntfree];
+    else if (RT.ntex < RT.maxtex) slot = RT.ntex++;
+    else return -1;
+    VkDescriptorImageInfo ii = { t->smp, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet wr[FRAMES];
+    for (int f = 0; f < FRAMES; f++) wr[f] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, RT.set2[f], 1, slot, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, NULL, NULL };
+    vkUpdateDescriptorSets(V.dev, FRAMES, wr, 0, NULL);
+    t->rt_slot = (int)slot + 1;
+    return (int)slot;
+}
+int rhi_vk_rt_reflections(void) { return rhi_vk_rt_supported() && RT.refl; }
+
 void rhi_vk_tlas_begin(void) { RT.ninst = 0; }
-/* m: matriz 4x4 por columnas (Mat4 del motor); mask: para filtrar en el shader (0xFF = todo) */
-void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask) {
-    if (!b || !b->built) return;
+/* Lo que el shader de reflejos lee de cada instancia (std430, 48 bytes; ver g3d_rt_reflejo en libmod_3d_shader.c) */
+typedef struct { VkDeviceAddress pos, idx, uv; uint32_t tex, color, flags, pad[3]; } rt_inst_gpu;
+#define RT_MAXINST 16384
+/* m: matriz 4x4 por columnas (Mat4 del motor); mask: para filtrar en el shader (0xFF = todo);
+   tex: hueco de rhi_vk_rt_texture_slot (-1 = sin textura); rgba: color del material (canales en raiz cuadrada); flags: 1 = emisivo */
+void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask, int tex, uint32_t rgba, uint32_t flags) {
+    if (!b || !b->built || RT.ninst >= RT_MAXINST) return;
     if (RT.ninst == RT.capinst) { RT.capinst = RT.capinst ? RT.capinst * 2 : 1024; RT.inst = realloc(RT.inst, RT.capinst * sizeof(*RT.inst)); }
-    VkAccelerationStructureInstanceKHR *in = &RT.inst[RT.ninst++]; memset(in, 0, sizeof(*in));
+    uint32_t k = RT.ninst++;
+    VkAccelerationStructureInstanceKHR *in = &RT.inst[k]; memset(in, 0, sizeof(*in));
     for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) in->transform.matrix[r][c] = m[c * 4 + r];
-    in->instanceCustomIndex = RT.ninst - 1; in->mask = mask & 0xFF; in->instanceShaderBindingTableRecordOffset = 0;
+    in->instanceCustomIndex = k; in->mask = mask & 0xFF; in->instanceShaderBindingTableRecordOffset = 0;
     in->flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; in->accelerationStructureReference = b->addr;
+    if (RT.refl && RT.xmap[V.cur]) {
+        rt_inst_gpu *x = (rt_inst_gpu *)RT.xmap[V.cur] + k;
+        x->pos = b->dynamic ? b->vaddr[b->last_f] : b->gpos; x->idx = b->gidx; x->uv = b->guv;
+        x->tex = tex >= 0 ? (uint32_t)tex : 0xFFFFFFFFu; x->color = rgba; x->flags = flags;
+    }
 }
 /* (re)hace la TLAS con las instancias anadidas; con cb = VK_NULL_HANDLE graba en el command buffer del fotograma */
 static void rt_tlas_build_cb(VkCommandBuffer cb) {
@@ -296,13 +354,21 @@ static int rt_device_ext(const char **dext, int n, void **next) {
     VkPhysicalDeviceFeatures2 q = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q12 };
     vkGetPhysicalDeviceFeatures2(V.pd, &q);
     if (!q12.bufferDeviceAddress || !q_as.accelerationStructure || !q_rq.rayQuery) { fprintf(stderr, "RHI-VK: sin trazado de rayos (caracteristicas)\n"); return n; }
-    VkPhysicalDeviceAccelerationStructurePropertiesKHR asp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR };
+    VkPhysicalDeviceVulkan12Properties p12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR asp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR, &p12 };
     VkPhysicalDeviceProperties2 pp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &asp };
     vkGetPhysicalDeviceProperties2(V.pd, &pp);
     RT.scratch_align = asp.minAccelerationStructureScratchOffsetAlignment ? asp.minAccelerationStructureScratchOffsetAlignment : 256;
     memset(&rt_frq, 0, sizeof(rt_frq)); rt_frq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR; rt_frq.rayQuery = VK_TRUE; rt_frq.pNext = *next;
     memset(&rt_fas, 0, sizeof(rt_fas)); rt_fas.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR; rt_fas.accelerationStructure = VK_TRUE; rt_fas.pNext = &rt_frq;
     memset(&rt_f12, 0, sizeof(rt_f12)); rt_f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES; rt_f12.bufferDeviceAddress = VK_TRUE; rt_f12.pNext = &rt_fas;
+    /* reflejos: el shader lee la geometria por direccion y la textura del objeto tocado de un array sin enlazar */
+    uint32_t lim = p12.maxPerStageDescriptorUpdateAfterBindSamplers < p12.maxDescriptorSetUpdateAfterBindSampledImages ? p12.maxPerStageDescriptorUpdateAfterBindSamplers : p12.maxDescriptorSetUpdateAfterBindSampledImages;
+    RT.maxtex = lim > 4096 ? 4096 : lim;
+    RT.refl = q12.shaderSampledImageArrayNonUniformIndexing && q12.descriptorBindingSampledImageUpdateAfterBind && q12.descriptorBindingPartiallyBound
+              && RT.maxtex >= 4096 && !getenv("G3D_VK_NOREFL");
+    if (RT.refl) { rt_f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE; rt_f12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE; rt_f12.descriptorBindingPartiallyBound = VK_TRUE; }
+    else fprintf(stderr, "RHI-VK: trazado de rayos sin reflejos (indexado de descriptores: %d %d %d, limite %u)\n", q12.shaderSampledImageArrayNonUniformIndexing, q12.descriptorBindingSampledImageUpdateAfterBind, q12.descriptorBindingPartiallyBound, lim);
     *next = &rt_f12;
     dext[n++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME; dext[n++] = VK_KHR_RAY_QUERY_EXTENSION_NAME; dext[n++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
     RT.on = 1;
@@ -316,6 +382,29 @@ static void rt_after_init(void) {
     rt_tlas_build_cb(cb);
     one_end(cb);
     if (!RT.tlas) { RT.on = 0; fprintf(stderr, "RHI-VK: no se pudo crear la TLAS: sin trazado de rayos\n"); return; }
-    fprintf(stderr, "RHI-VK: trazado de rayos disponible (ray_query)\n");
+    if (RT.refl) {   /* set 2: tabla de instancias (por fotograma) + array de texturas */
+        VkDescriptorSetLayoutBinding lb[2] = {
+            { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, NULL },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096, VK_SHADER_STAGE_ALL, NULL } };
+        VkDescriptorBindingFlags bf[2] = { 0, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT };
+        VkDescriptorSetLayoutBindingFlagsCreateInfo lf = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, 0, 2, bf };
+        VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &lf, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, 2, lb };
+        VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, FRAMES }, { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 * FRAMES } };
+        VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT, FRAMES, 2, ps };
+        VkDescriptorSetLayout ls[FRAMES]; for (int f = 0; f < FRAMES; f++) ls[f] = VK_NULL_HANDLE;
+        int ok = vkCreateDescriptorSetLayout(V.dev, &lci, NULL, &RT.dsl2) == VK_SUCCESS && vkCreateDescriptorPool(V.dev, &pci, NULL, &RT.dpool2) == VK_SUCCESS;
+        for (int f = 0; f < FRAMES; f++) ls[f] = RT.dsl2;
+        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, RT.dpool2, FRAMES, ls };
+        ok = ok && vkAllocateDescriptorSets(V.dev, &ai, RT.set2) == VK_SUCCESS;
+        for (int f = 0; ok && f < FRAMES; f++) {
+            if (rt_buf((VkDeviceSize)RT_MAXINST * sizeof(rt_inst_gpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 1, &RT.xb[f], &RT.xm[f], &RT.xmap[f], NULL)) { ok = 0; break; }
+            memset(RT.xmap[f], 0, (size_t)RT_MAXINST * sizeof(rt_inst_gpu));
+            VkDescriptorBufferInfo bi = { RT.xb[f], 0, VK_WHOLE_SIZE };
+            VkWriteDescriptorSet wr = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, RT.set2[f], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi, NULL };
+            vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
+        }
+        if (!ok) { RT.refl = 0; fprintf(stderr, "RHI-VK: no se pudo preparar la tabla de los reflejos: sin reflejos\n"); }
+    }
+    fprintf(stderr, "RHI-VK: trazado de rayos disponible (ray_query%s)\n", RT.refl ? ", reflejos" : "");
 }
 static VkAccelerationStructureKHR rt_current_tlas(void) { return RT.tlas; }

@@ -312,11 +312,13 @@ void rhi_vk_set_vsync(int mode);       /* 1 = FIFO, 0 = sin esperar, -1 = adapta
    `uniform accelerationStructureEXT nombre;` + rayQueryEXT: el backend enlaza ahi la TLAS del fotograma. */
 typedef struct rhi_blas rhi_blas;
 int  rhi_vk_rt_supported(void);
-rhi_blas *rhi_vk_blas_create(const float *pos, size_t stride, uint32_t nverts, const uint32_t *idx, uint32_t nidx, int dynamic);
+rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, uint32_t nverts, const uint32_t *idx, uint32_t nidx, int dynamic);
 void rhi_vk_blas_update(rhi_blas *b, const float *pos, size_t stride);   /* dinamica: posiciones nuevas, misma topologia */
 void rhi_vk_blas_destroy(rhi_blas *b);
 void rhi_vk_tlas_begin(void);
-void rhi_vk_tlas_add(rhi_blas *b, const float *m16, uint32_t mask);    /* m16: 4x4 por columnas (Mat4) */
+void rhi_vk_tlas_add(rhi_blas *b, const float *m16, uint32_t mask, int tex, uint32_t rgba, uint32_t flags);   /* m16: 4x4 por columnas (Mat4); tex: rhi_vk_rt_texture_slot */
+int  rhi_vk_rt_reflections(void);                                      /* hay tabla de instancias/texturas para los reflejos (set 2) */
+int  rhi_vk_rt_texture_slot(rhi_texture *t);                           /* hueco de la textura en esa tabla (-1 si no cabe o no es 2D) */
 void rhi_vk_tlas_build(void);                                          /* graba la TLAS (fuera de las pasadas) */
 int  rhi_vk_rt_stats(int *blas_built, int *refits);                    /* instancias de la ultima TLAS; pone a 0 los contadores */
 void rhi_vk_resize(void);                     /* la ventana cambio de tamano: la swapchain se rehace al empezar el siguiente fotograma */
