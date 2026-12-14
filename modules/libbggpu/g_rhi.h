@@ -316,7 +316,7 @@ rhi_blas *rhi_vk_blas_create(const float *pos, const float *uv, size_t stride, u
 void rhi_vk_blas_update(rhi_blas *b, const float *pos, size_t stride);   /* dinamica: posiciones nuevas, misma topologia */
 void rhi_vk_blas_destroy(rhi_blas *b);
 void rhi_vk_tlas_begin(void);
-void rhi_vk_tlas_add(rhi_blas *b, const float *m16, uint32_t mask, int tex, uint32_t rgba, uint32_t flags);   /* m16: 4x4 por columnas (Mat4); tex: rhi_vk_rt_texture_slot */
+void rhi_vk_tlas_add(rhi_blas *b, const float *m16, uint32_t mask, int tex, uint32_t rgba, uint32_t flags, const float *emis3);   /* m16: 4x4 por columnas (Mat4); tex: rhi_vk_rt_texture_slot */
 int  rhi_vk_rt_reflections(void);                                      /* hay tabla de instancias/texturas para los reflejos (set 2) */
 int  rhi_vk_rt_texture_slot(rhi_texture *t);                           /* hueco de la textura en esa tabla (-1 si no cabe o no es 2D) */
 void rhi_vk_tlas_build(void);                                          /* graba la TLAS (fuera de las pasadas) */

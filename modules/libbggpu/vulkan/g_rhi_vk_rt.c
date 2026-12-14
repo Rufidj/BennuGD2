@@ -261,11 +261,19 @@ int rhi_vk_rt_reflections(void) { return rhi_vk_rt_supported() && RT.refl; }
 
 void rhi_vk_tlas_begin(void) { RT.ninst = 0; }
 /* Lo que el shader de reflejos lee de cada instancia (std430, 48 bytes; ver g3d_rt_reflejo en libmod_3d_shader.c) */
-typedef struct { VkDeviceAddress pos, idx, uv; uint32_t tex, color, flags, pad[3]; } rt_inst_gpu;
+typedef struct { VkDeviceAddress pos, idx, uv; uint32_t tex, color, flags, em[2], pad; } rt_inst_gpu;   /* em: emisivo RGB en medios flotantes */
+static uint16_t rt_half(float f) {   /* float -> half (sin NaN; satura a 65504) */
+    if (!(f > 0.0f)) return 0;
+    if (f > 65504.0f) f = 65504.0f;
+    union { float f; uint32_t u; } v = { f };
+    int e = (int)((v.u >> 23) & 0xFF) - 127 + 15;
+    if (e <= 0) return 0;
+    return (uint16_t)((e << 10) | ((v.u >> 13) & 0x3FF));
+}
 #define RT_MAXINST 16384
 /* m: matriz 4x4 por columnas (Mat4 del motor); mask: para filtrar en el shader (0xFF = todo);
    tex: hueco de rhi_vk_rt_texture_slot (-1 = sin textura); rgba: color del material (canales en raiz cuadrada); flags: 1 = emisivo */
-void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask, int tex, uint32_t rgba, uint32_t flags) {
+void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask, int tex, uint32_t rgba, uint32_t flags, const float *emis) {
     if (!b || !b->built || RT.ninst >= RT_MAXINST) return;
     if (RT.ninst == RT.capinst) { RT.capinst = RT.capinst ? RT.capinst * 2 : 1024; RT.inst = realloc(RT.inst, RT.capinst * sizeof(*RT.inst)); }
     uint32_t k = RT.ninst++;
@@ -277,6 +285,7 @@ void rhi_vk_tlas_add(rhi_blas *b, const float *m, uint32_t mask, int tex, uint32
         rt_inst_gpu *x = (rt_inst_gpu *)RT.xmap[V.cur] + k;
         x->pos = b->dynamic ? b->vaddr[b->last_f] : b->gpos; x->idx = b->gidx; x->uv = b->guv;
         x->tex = tex >= 0 ? (uint32_t)tex : 0xFFFFFFFFu; x->color = rgba; x->flags = flags;
+        x->em[0] = emis ? (uint32_t)rt_half(emis[0]) | ((uint32_t)rt_half(emis[1]) << 16) : 0; x->em[1] = emis ? rt_half(emis[2]) : 0;
     }
 }
 /* (re)hace la TLAS con las instancias anadidas; con cb = VK_NULL_HANDLE graba en el command buffer del fotograma */
