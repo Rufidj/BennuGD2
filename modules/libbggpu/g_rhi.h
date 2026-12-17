@@ -328,6 +328,14 @@ void rhi_vk_screen_size(int *w, int *h);
 int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst);   /* RGBA8, filas de arriba abajo; t NULL = la pantalla */
 void rhi_vk_present(void);
 void rhi_vk_shutdown(void);
+/* Anfitrion con su propio Vulkan (BennuGD3 y su sdl-gpu): el 3D usa su dispositivo y pinta en una imagen propia RGBA8 que el
+   anfitrion dibuja; rhi_vk_present la envia a su cola y la deja en VK_IMAGE_LAYOUT_GENERAL (no presenta). Los punteros son
+   los objetos de Vulkan (VkInstance, VkPhysicalDevice, VkDevice, VkQueue, PFN_vkGetInstanceProcAddr, VkDeviceCreateInfo *). */
+int  rhi_vk_host_device_request(void *instance, void *physical, void *get_instance_proc_addr, uint32_t api_version, void *device_create_info);
+int  rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, uint32_t queue_family, void *get_instance_proc_addr, int w, int h);
+void rhi_vk_host_resize(int w, int h);
+int  rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h);   /* la imagen de la pantalla del 3D; 0 = ok */
+int  rhi_vk_is_host(void);
 
 #ifdef __cplusplus
 }

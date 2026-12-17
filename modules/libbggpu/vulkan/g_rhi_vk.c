@@ -141,6 +141,7 @@ typedef struct { uint8_t key[512]; int klen; VkPipeline pipe; } pipe_entry;
 /* ============================ Estado global ============================ */
 static struct {
     int ready; SDL_Window *win; uint32_t ps5_w, ps5_h;
+    int host;   /* el dispositivo es del anfitrion (rhi_vk_init_host): sin swapchain, la pantalla es una imagen propia */
     VkInstance inst; VkPhysicalDevice pd; VkDevice dev; VkQueue q; uint32_t qfam; VkSurfaceKHR surf;
     VkPhysicalDeviceMemoryProperties mp; VkPhysicalDeviceProperties props;
     int has_wire, has_tess;
@@ -314,6 +315,7 @@ static void open_cb(void) {
     VKC(vkResetCommandBuffer(V.fr[V.cur].cb, 0));
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }; VKC(vkBeginCommandBuffer(V.fr[V.cur].cb, &bi));
     V.fr[V.cur].open = 1; V.pass_open = 0; V.pend_clear = 0;
+    if (V.host) V.fr[V.cur].avail_used = 1;   /* sin swapchain: ningun envio espera a una imagen adquirida */
     gpu_ts_open(); pq_open();
 }
 
@@ -1338,6 +1340,8 @@ int rhi_vk_has_compute(void) { return V.ready && !getenv("G3D_VK_NOCOMPUTE"); } 
 int rhi_vk_has_tessellation(void) { return V.ready && V.has_tess && !getenv("G3D_VK_NOTESS"); }
 int rhi_vk_max_texture_size(void) { return V.ready ? (int)V.props.limits.maxImageDimension2D : 0; }
 /* Si el arranque falla a medias se deshace lo creado: el 2D vuelve entonces a OpenGL en una ventana nueva. */
+static int init_rest(uint32_t host_w, uint32_t host_h);
+static void host_screen_create(uint32_t w, uint32_t h);
 static int init_fail(const char *why) {
     fprintf(stderr, "RHI-VK: %s\n", why);
     if (V.dev) { vkDeviceWaitIdle(V.dev); smp_cache_free(); vkDestroyDevice(V.dev, NULL); V.dev = VK_NULL_HANDLE; }
@@ -1397,6 +1401,11 @@ int rhi_vk_init(void *sdl_window) {
     if (vkCreateDevice(V.pd, &di, NULL, &V.dev) != VK_SUCCESS) { V.dev = VK_NULL_HANDLE; return init_fail("vkCreateDevice fallo"); }
     volkLoadDevice(V.dev);
     vkGetDeviceQueue(V.dev, V.qfam, 0, &V.q);
+    return init_rest(0, 0);
+}
+/* Lo comun a los dos arranques, con el dispositivo y la cola ya listos */
+static int init_rest(uint32_t host_w, uint32_t host_h) {
+    vkGetPhysicalDeviceProperties(V.pd, &V.props); vkGetPhysicalDeviceMemoryProperties(V.pd, &V.mp);
     V.cmdBeginRendering = (PFN_vkCmdBeginRenderingKHR)vkGetDeviceProcAddr(V.dev, "vkCmdBeginRendering");
     V.cmdEndRendering = (PFN_vkCmdEndRenderingKHR)vkGetDeviceProcAddr(V.dev, "vkCmdEndRendering");
     VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qfam };
@@ -1413,7 +1422,7 @@ int rhi_vk_init(void *sdl_window) {
         mk_buffer(STAGE_RING, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &V.fr[f].sbuf, &V.fr[f].smem, (void **)&V.fr[f].smap);
     }
     V.pipes = calloc(MAX_PIPES, sizeof(*V.pipes));
-    create_swapchain();
+    if (V.host) host_screen_create(host_w, host_h); else create_swapchain();
     { /* texturas de relleno para samplers sin enlazar */
         rhi_sampler_desc sd = { RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP };
         uint32_t px[6] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
@@ -1426,9 +1435,76 @@ int rhi_vk_init(void *sdl_window) {
     }
     V.st = (rhi_state){ 0 }; V.ready = 1;
     rt_after_init();
-    fprintf(stderr, "RHI-VK: %s, %ux%u\n", V.props.deviceName, V.scw, V.sch);
+    fprintf(stderr, "RHI-VK: %s, %ux%u%s\n", V.props.deviceName, V.scw, V.sch, V.host ? " (dispositivo del anfitrion)" : "");
     return 0;
 }
+
+/* ============================ Anfitrion con su propio Vulkan ============================
+   BennuGD3: la ventana, la instancia y el dispositivo son del renderer Vulkan de sdl-gpu. El 3D anade lo que necesita al crear
+   el dispositivo (rhi_vk_host_device_request, desde el callback de GPU_SetVulkanDeviceRequest), usa su dispositivo y su cola
+   (rhi_vk_init_host) y pinta en una imagen RGBA8 propia que el anfitrion dibuja como un grafico mas: tras rhi_vk_present queda
+   enviada a la cola y en VK_IMAGE_LAYOUT_GENERAL. Aqui no hay swapchain ni presentacion. */
+static struct { VkPhysicalDeviceVulkan13Features f13; VkPhysicalDeviceFeatures2 f2; const char *ext[24]; int ok; } H;
+int rhi_vk_host_device_request(void *instance, void *physical, void *get_instance_proc_addr, uint32_t api_version, void *device_create_info) {
+    VkDeviceCreateInfo *di = (VkDeviceCreateInfo *)device_create_info;
+    H.ok = 0;
+    if (api_version < VK_API_VERSION_1_3) { fprintf(stderr, "RHI-VK: el anfitrion da Vulkan %u.%u, el 3D necesita 1.3\n", VK_API_VERSION_MAJOR(api_version), VK_API_VERSION_MINOR(api_version)); return -1; }
+    if (di->enabledExtensionCount > 8 || di->pEnabledFeatures) { fprintf(stderr, "RHI-VK: peticion del anfitrion inesperada\n"); return -1; }
+    volkInitializeCustom((PFN_vkGetInstanceProcAddr)get_instance_proc_addr); volkLoadInstance((VkInstance)instance);
+    V.pd = (VkPhysicalDevice)physical;
+    VkPhysicalDeviceVulkan13Features q13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    VkPhysicalDeviceFeatures2 q2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q13 };
+    vkGetPhysicalDeviceFeatures2(V.pd, &q2);
+    if (!q13.dynamicRendering || !q13.synchronization2) { fprintf(stderr, "RHI-VK: la GPU no tiene dynamicRendering/synchronization2\n"); return -1; }
+    memset(&H.f13, 0, sizeof(H.f13)); H.f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    H.f13.dynamicRendering = VK_TRUE; H.f13.synchronization2 = VK_TRUE; H.f13.pNext = (void *)di->pNext;
+    memset(&H.f2, 0, sizeof(H.f2)); H.f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2; H.f2.pNext = &H.f13;
+    H.f2.features.fillModeNonSolid = q2.features.fillModeNonSolid; H.f2.features.tessellationShader = q2.features.tessellationShader;
+    H.f2.features.textureCompressionBC = q2.features.textureCompressionBC;
+    int n = 0; for (uint32_t i = 0; i < di->enabledExtensionCount; i++) H.ext[n++] = di->ppEnabledExtensionNames[i];   /* las del anfitrion (swapchain) */
+    { void *nx = H.f13.pNext; n = rt_device_ext(H.ext, n, &nx); H.f13.pNext = nx; }   /* trazado de rayos, si lo hay */
+    di->pNext = &H.f2; di->enabledExtensionCount = (uint32_t)n; di->ppEnabledExtensionNames = H.ext;
+    H.ok = 1;
+    return 0;
+}
+/* La pantalla del 3D: color RGBA8 (lo que acepta el anfitrion) y profundidad */
+static void host_screen_create(uint32_t w, uint32_t h) {
+    rhi_sampler_desc sd = { RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP };
+    rhi_texture *c = tex_alloc(RHI_FMT_RGBA8, w, h, 1, 1, 0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &sd);
+    V.screen_tex[0] = *c; free(c);
+    rhi_texture *d = tex_alloc(RHI_FMT_D32F, w, h, 1, 1, 0, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &sd);
+    V.screen_depth = *d; free(d);
+    V.scfmt = V.screen_tex[0].vkfmt; V.scn = 1; V.scidx = 0; V.scw = w; V.sch = h;
+    V.scview[0] = V.screen_tex[0].view;   /* las pasadas sobre la pantalla usan la vista "del swapchain" */
+    V.screen.w = w; V.screen.h = h; V.screen.is_screen = 1; V.screen.depth = &V.screen_depth; V.screen.color = &V.screen_tex[0];
+}
+/* 0 = listo. Los punteros son los objetos de Vulkan del anfitrion (VkInstance, VkPhysicalDevice, VkDevice, VkQueue). */
+int rhi_vk_init_host(void *instance, void *physical, void *device, void *queue, uint32_t queue_family, void *get_instance_proc_addr, int w, int h) {
+    if (!H.ok) { fprintf(stderr, "RHI-VK: el dispositivo del anfitrion se creo sin lo que pide el 3D\n"); return -1; }
+    if (w <= 0 || h <= 0) return -1;
+    memset(&V, 0, sizeof(V)); V.host = 1;
+    V.inst = (VkInstance)instance; V.pd = (VkPhysicalDevice)physical; V.dev = (VkDevice)device; V.q = (VkQueue)queue; V.qfam = queue_family;
+    volkInitializeCustom((PFN_vkGetInstanceProcAddr)get_instance_proc_addr); volkLoadInstance(V.inst); volkLoadDevice(V.dev);
+    V.has_wire = H.f2.features.fillModeNonSolid; V.has_tess = H.f2.features.tessellationShader;
+    return init_rest((uint32_t)w, (uint32_t)h);
+}
+/* El anfitrion cambio de resolucion: la pantalla del 3D se rehace en el siguiente fotograma */
+void rhi_vk_host_resize(int w, int h) {
+    if (!V.ready || !V.host || w <= 0 || h <= 0 || ((uint32_t)w == V.scw && (uint32_t)h == V.sch)) return;
+    vkDeviceWaitIdle(V.dev);
+    tex_free(&V.screen_tex[0]); tex_free(&V.screen_depth); run_deferred(1);
+    if (V.last) { tex_free(V.last); free(V.last); V.last = NULL; }
+    host_screen_create((uint32_t)w, (uint32_t)h);
+    fprintf(stderr, "RHI-VK: pantalla %ux%u\n", V.scw, V.sch);
+}
+/* La imagen que el anfitrion dibuja: VkImage, VkImageView y tamano (0 = aun no hay) */
+int rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h) {
+    if (!V.ready || !V.host) return -1;
+    *image = (uint64_t)V.screen_tex[0].img; *view = (uint64_t)V.screen_tex[0].view; *w = (int)V.scw; *h = (int)V.sch;
+    return 0;
+}
+int rhi_vk_is_host(void) { return V.ready && V.host; }
+
 void rhi_vk_screen_size(int *w, int *h) { *w = (int)V.scw; *h = (int)V.sch; }
 /* Lee pixeles de una textura RGBA8/BGRA8 (NULL = la pantalla del fotograma en curso) a dst en RGBA8, filas de arriba abajo.
    Para get_pixel sobre mapas en GPU, capturas, pathfinding...: envia lo grabado hasta ahora, copia y espera a la GPU, y el
@@ -1473,6 +1549,13 @@ int rhi_vk_read_pixels(rhi_texture *t, int x, int y, int w, int h, void *dst) {
     return 0;
 }
 void rhi_vk_begin_frame(void) {
+    if (V.host) {   /* la imagen propia: no hay que adquirir nada ni esperar a ningun semaforo */
+        open_cb(); V.fr[V.cur].avail_used = 1; V.scidx = 0;
+        V.screen.color = &V.screen_tex[0];
+        end_pass(); V.tgt = NULL; V.screen_tex[0].layout = VK_IMAGE_LAYOUT_UNDEFINED;   /* el contenido anterior no se conserva */
+        V.vp[0] = 0; V.vp[1] = 0; V.vp[2] = (int)V.scw; V.vp[3] = (int)V.sch;
+        return;
+    }
 #ifndef G3D_VK_PS5
     {   int w = 0, h = 0; SDL_Vulkan_GetDrawableSize(V.win, &w, &h);    /* minimizada (0x0): se sigue con la que hay */
         if (w > 0 && h > 0 && (V.sc_dirty || (uint32_t)w != V.scw || (uint32_t)h != V.sch)) recreate_swapchain(); }
@@ -1534,6 +1617,14 @@ void rhi_vk_present(void) {
     rhi_texture *st = &V.screen_tex[V.scidx];
     end_pass(); if (st->layout != VK_IMAGE_LAYOUT_UNDEFINED) { keep_last(cmd(), st); pq_mark("copia ultimo fotograma"); }
     gpu_ts_close();
+    if (V.host) {   /* se envia a la cola del anfitrion, que dibuja la imagen despues (su GPU_Flip llega mas tarde a la misma cola) */
+        tex_transition_cb(cmd(), st, VK_IMAGE_LAYOUT_GENERAL);
+        VKC(vkEndCommandBuffer(cmd()));
+        VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, NULL, NULL, 1, &V.fr[V.cur].cb, 0, NULL };
+        VKC(vkQueueSubmit(V.q, 1, &si, V.fr[V.cur].fence));
+        V.fr[V.cur].open = 0; V.frame_no++; V.cur = (int)(V.frame_no % FRAMES);
+        return;
+    }
     static int shot_every = -1; if (shot_every < 0) { const char *e = getenv("G3D_VK_SHOT_EVERY"); shot_every = e ? atoi(e) : 1; if (shot_every < 1) shot_every = 1; }
     if ((V.shot_path || getenv("G3D_VK_SHOT")) && V.frame_no % (uint64_t)shot_every == 0) {   /* volcado del fotograma a PPM (verificacion) */
         const char *path = V.shot_path ? V.shot_path : getenv("G3D_VK_SHOT");
