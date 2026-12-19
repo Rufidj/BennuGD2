@@ -53,7 +53,8 @@ typedef enum { RHI_TOPO_TRIANGLES = 0, RHI_TOPO_LINES, RHI_TOPO_POINTS, RHI_TOPO
 typedef struct rhi_texture rhi_texture;
 typedef enum { RHI_FMT_RGBA8 = 0, RHI_FMT_BC1, RHI_FMT_BC2, RHI_FMT_BC3, RHI_FMT_BC5, RHI_FMT_BC7,
                RHI_FMT_RG8, RHI_FMT_R8, RHI_FMT_RGBA16F, RHI_FMT_D32F,
-               RHI_FMT_R16F, RHI_FMT_R32F, RHI_FMT_RG16F, RHI_FMT_RGB16F, RHI_FMT_RGBA32F } rhi_format;   /* los ultimos, solo como destino de render */
+               RHI_FMT_R16F, RHI_FMT_R32F, RHI_FMT_RG16F, RHI_FMT_RGB16F, RHI_FMT_RGBA32F,
+               RHI_FMT_R32UI /* entero sin signo: imagenes de computo con operaciones atomicas; se muestrea con usampler2D y filtro NEAREST */ } rhi_format;   /* los ultimos, solo como destino de render */
 /* ---- Estado de pipeline y pasadas ----
    Todo el estado fijo de un draw viaja en una estructura (en Vulkan sera parte del pipeline, cacheado por valor). Inicializada
    a ceros equivale al estado por omision de GL: sin prueba de profundidad, escritura de profundidad y color activas, sin mezcla,

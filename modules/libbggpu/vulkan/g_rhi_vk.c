@@ -110,6 +110,7 @@ struct rhi_texture {
     VkImageAspectFlags aspect; VkImageLayout layout; VkImageView att_view; uint32_t att_level, att_layer;
     rhi_sampler_desc sd;
     VkImageView sview; uint32_t sview_level; int sview_layered;   /* vista de almacenamiento (compute): un solo nivel */
+    VkImageView slevel[16];   /* vistas de almacenamiento por nivel (no en capas): una pasada puede enlazar varios niveles (SPD de FSR) */
     int rt_slot;                  /* trazado de rayos: hueco+1 en la tabla de texturas de los reflejos (0 = ninguno) */
 };
 
@@ -246,12 +247,13 @@ static VkFormat vk_format(rhi_format f) {
         case RHI_FMT_R32F: return VK_FORMAT_R32_SFLOAT;
         case RHI_FMT_RG16F: return VK_FORMAT_R16G16_SFLOAT;
         case RHI_FMT_RGBA32F: return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case RHI_FMT_R32UI: return VK_FORMAT_R32_UINT;
     }
     return VK_FORMAT_R8G8B8A8_UNORM;
 }
 static int is_compressed(rhi_format f) { return f >= RHI_FMT_BC1 && f <= RHI_FMT_BC7 && f != RHI_FMT_RG8 && f != RHI_FMT_R8; }
 static uint32_t bpp(rhi_format f) {
-    switch (f) { case RHI_FMT_RGBA8: case RHI_FMT_R32F: case RHI_FMT_RG16F: case RHI_FMT_D32F: return 4;
+    switch (f) { case RHI_FMT_RGBA8: case RHI_FMT_R32F: case RHI_FMT_RG16F: case RHI_FMT_D32F: case RHI_FMT_R32UI: return 4;
         case RHI_FMT_RG8: case RHI_FMT_R16F: return 2; case RHI_FMT_R8: return 1;
         case RHI_FMT_RGBA16F: case RHI_FMT_RGB16F: return 8; case RHI_FMT_RGBA32F: return 16; default: return 4; }
 }
@@ -551,7 +553,7 @@ static void vk_texture_generate_mips(rhi_texture *t) {
 static void vk_texture_update(rhi_texture *t, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data) {
     if (!data) return;
     size_t n = (size_t)w * h;
-    if (t->fmt == RHI_FMT_RGBA8 || t->fmt == RHI_FMT_R32F || t->fmt == RHI_FMT_RGBA32F) { tex_copy_in(t, level, layer, (int32_t)x, (int32_t)y, w, h, data, n * bpp(t->fmt)); return; }
+    if (t->fmt == RHI_FMT_RGBA8 || t->fmt == RHI_FMT_R32F || t->fmt == RHI_FMT_RGBA32F || t->fmt == RHI_FMT_R32UI) { tex_copy_in(t, level, layer, (int32_t)x, (int32_t)y, w, h, data, n * bpp(t->fmt)); return; }
     uint32_t comps = t->fmt == RHI_FMT_R16F ? 1 : t->fmt == RHI_FMT_RG16F ? 2 : 4;
     if (t->fmt == RHI_FMT_RGBA16F || t->fmt == RHI_FMT_RG16F || t->fmt == RHI_FMT_R16F) {
         uint16_t *tmp = malloc(n * comps * 2); const float *f = data;
@@ -566,6 +568,14 @@ static void vk_texture_bind_image(rhi_texture *t, int unit, rhi_access a, uint32
 }
 /* vista de un nivel para usarla como imagen de almacenamiento (la vista normal abarca todos los niveles) */
 static VkImageView storage_view(rhi_texture *t, uint32_t level, int layered) {
+    if (!layered && !t->cube && t->layers <= 1 && level < 16) {   /* 2D simple: una vista por nivel, sin rehacerla */
+        if (!t->slevel[level]) {
+            VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, t->img, VK_IMAGE_VIEW_TYPE_2D,
+                t->vkfmt, { 0, 0, 0, 0 }, { t->aspect, level, 1, 0, 1 } };
+            VKC(vkCreateImageView(V.dev, &vi, NULL, &t->slevel[level]));
+        }
+        return t->slevel[level];
+    }
     if (t->sview && t->sview_level == level && t->sview_layered == layered) return t->sview;
     if (t->sview) defer_destroy(D_VIEW, (uint64_t)t->sview, 0);
     VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, t->img,
@@ -578,7 +588,9 @@ static void tex_free(rhi_texture *t) {
     idreg_del(&g_ids_tex, t->id);
     rt_tex_forget(t);
     if (!t->owned) return;
-    defer_destroy(D_VIEW, (uint64_t)t->view, 0); if (t->sview) defer_destroy(D_VIEW, (uint64_t)t->sview, 0); if (t->att_view) defer_destroy(D_VIEW, (uint64_t)t->att_view, 0);
+    defer_destroy(D_VIEW, (uint64_t)t->view, 0); if (t->sview) defer_destroy(D_VIEW, (uint64_t)t->sview, 0);
+    for (int i = 0; i < 16; i++) if (t->slevel[i]) defer_destroy(D_VIEW, (uint64_t)t->slevel[i], 0);
+    if (t->att_view) defer_destroy(D_VIEW, (uint64_t)t->att_view, 0);
     defer_destroy(D_IMAGE, (uint64_t)t->img, (uint64_t)t->mem);
     for (int i = 0; i < MAX_BIND_UNITS; i++) if (V.bound[i] == t) V.bound[i] = NULL;
     for (int i = 0; i < 8; i++) if (V.bimg[i].t == t) V.bimg[i].t = NULL;
