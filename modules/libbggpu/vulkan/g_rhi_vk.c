@@ -84,6 +84,7 @@ static void vk_ps5_crash_install(void) {
 #include <math.h>
 
 #define FRAMES 2
+#define MAX_SAMP 32   /* samplers (bindings del set 1) por programa: el PBR con rayos, clusters y relieve pasa de 16 */
 #define UBO_RING (8u << 20)
 #define STAGE_RING (16u << 20)   /* buffer intermedio por fotograma para subir vertices y texturas (antes uno nuevo por subida) */
 #define MAX_PIPES 4096
@@ -127,7 +128,7 @@ struct rhi_program {
     VkShaderModule mod[5]; int has[5]; uint64_t key_hash;
     uentry *u; int nu; sentry *s; int ns; int block; uint8_t *blk; int dirty;
     int16_t *nh; uint32_t nhmask;   /* tabla hash de nombres: >= 0 uniforme, <= -2 sampler -(i+2), -1 vacio */
-    int sunit[16][8];                                         /* unidad de textura por sampler [binding][indice] */
+    int sunit[MAX_SAMP][8];                                         /* unidad de textura por sampler [binding][indice] */
     VkDescriptorSetLayout dsl0, dsl1; VkPipelineLayout pl; VkDescriptorSet set0[FRAMES];
     uint32_t in_mask;   /* ubicaciones de entrada del shader de vertices (se leen del SPIR-V) */
     struct { char name[32]; int loc; } attr[16]; int nattr;   /* nombre -> ubicacion de esas entradas (OpName del SPIR-V) */
@@ -148,7 +149,7 @@ static struct {
     int has_wire, has_tess;
     struct { rhi_texture *t; uint32_t level; int layered; } bimg[8];   /* rhi_texture_bind_image */
     /* ultimo estado grabado en la pasada abierta: lo que no cambia entre draws no se vuelve a grabar */
-    struct { int ok; VkPipeline pipe; VkViewport vp; VkRect2D sc; float bu, bf; VkPipelineLayout pl; VkDescriptorSet s1; const rhi_program *s1p; rhi_texture *s1t[24]; int s1n; } lst;
+    struct { int ok; VkPipeline pipe; VkViewport vp; VkRect2D sc; float bu, bf; VkPipelineLayout pl; VkDescriptorSet s1; const rhi_program *s1p; rhi_texture *s1t[48]; int s1n; } lst;
     VkSwapchainKHR sc; int sc_dirty; int vsync; VkFormat scfmt; uint32_t scn, scw, sch; VkImage scimg[8]; VkImageView scview[8]; VkSemaphore scdone[8];
     VkImageLayout sclayout[8]; uint32_t scidx;
     VkCommandPool pool; VkCommandPool pool1;
@@ -870,8 +871,8 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     VkDescriptorSetLayoutBinding b0 = { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_ALL, NULL };
     VkDescriptorSetLayoutCreateInfo l0 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 1, &b0 };
     VKC(vkCreateDescriptorSetLayout(V.dev, &l0, NULL, &p->dsl0));
-    VkDescriptorSetLayoutBinding sb[24]; int ns = 0;
-    for (int i = 0; i < p->ns && ns < 16; i++) {
+    VkDescriptorSetLayoutBinding sb[MAX_SAMP + 16]; int ns = 0;
+    for (int i = 0; i < p->ns && ns < MAX_SAMP; i++) {
         sb[ns].binding = (uint32_t)p->s[i].binding; sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         sb[ns].descriptorCount = p->s[i].count ? (uint32_t)p->s[i].count : 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++;
     }
@@ -952,7 +953,7 @@ static void vk_uniform_mat3(rhi_program *p, const char *name, const float *m) {
 }
 static void vk_uniform_i(rhi_program *p, const char *name, int v) {
     int idx, e = name_lookup(p, name, &idx);
-    if (e <= -2) { const sentry *sn = &p->s[-e - 2]; if (sn->binding < 16 && idx < 8) p->sunit[sn->binding][idx] = v; return; }
+    if (e <= -2) { const sentry *sn = &p->s[-e - 2]; if (sn->binding < MAX_SAMP && idx < 8) p->sunit[sn->binding][idx] = v; return; }
     if (e >= 0) put(p, &p->u[e], idx, 1, (const float *)&v);
 }
 static void vk_dispatch(rhi_program *p, int x, int y, int z);
@@ -1069,9 +1070,9 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     open_cb();
     rhi_program *p = V.prog; rhi_target *t = cur_target();
     /* 1. texturas en el layout correcto (puede cerrar la pasada) */
-    rhi_texture *tx[16][8]; memset(tx, 0, sizeof(tx));
+    rhi_texture *tx[MAX_SAMP][8]; memset(tx, 0, sizeof(tx));
     for (int i = 0; i < p->ns; i++) {
-        int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= 16) continue;
+        int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue;
         for (int k = 0; k < n && k < 8; k++) {
             int unit = p->sunit[b][k]; rhi_texture *x = (unit >= 0 && unit < MAX_BIND_UNITS) ? V.bound[unit] : NULL;
             if (!x || x == t->color || x == t->depth) x = dummy_for(p->s[i].type);
@@ -1103,16 +1104,16 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     }
     VkDescriptorSet s1 = VK_NULL_HANDLE;
     /* mismas texturas y mismo programa que el draw anterior: el mismo set (ya enlazado) */
-    rhi_texture *sig[24]; int nsig = 0;
-    for (int i = 0; i < p->ns; i++) { int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= 16) continue; for (int k = 0; k < n && k < 8 && nsig < 24; k++) sig[nsig++] = tx[b][k]; }
+    rhi_texture *sig[48]; int nsig = 0;
+    for (int i = 0; i < p->ns; i++) { int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue; for (int k = 0; k < n && k < 8 && nsig < 48; k++) sig[nsig++] = tx[b][k]; }
     int same_s1 = (p->ns || p->as_b1) && V.lst.s1 && V.lst.s1p == p && V.lst.s1n == nsig && !memcmp(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0]));
     if (same_s1) s1 = V.lst.s1;
     else if (p->ns || p->as_b1) {
         VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.fr[V.cur].dpool, 1, &p->dsl1 };
         if (vkAllocateDescriptorSets(V.dev, &ai, &s1) != VK_SUCCESS) { fprintf(stderr, "RHI-VK: pool de descriptores agotado\n"); return; }
-        VkDescriptorImageInfo ii[64]; VkWriteDescriptorSet wr[16]; int ni = 0, nw = 0;
-        for (int i = 0; i < p->ns && nw < 16; i++) {
-            int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= 16 || ni + n > 64) continue;
+        VkDescriptorImageInfo ii[128]; VkWriteDescriptorSet wr[MAX_SAMP + 2]; int ni = 0, nw = 0;
+        for (int i = 0; i < p->ns && nw < MAX_SAMP; i++) {
+            int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP || ni + n > 128) continue;
             int first_i = ni;
             for (int k = 0; k < n; k++) {
                 rhi_texture *x = k < 8 ? tx[b][k] : tx[b][7]; if (!x) x = dummy_for(p->s[i].type);
@@ -1122,7 +1123,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
         }
         VkAccelerationStructureKHR tl = rt_current_tlas();
         VkWriteDescriptorSetAccelerationStructureKHR wa = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, 0, 1, &tl };
-        if (p->as_b1 && tl && nw < 16) wr[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &wa, s1, (uint32_t)(p->as_b1 - 1), 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, NULL, NULL, NULL };
+        if (p->as_b1 && tl && nw < MAX_SAMP + 2) wr[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &wa, s1, (uint32_t)(p->as_b1 - 1), 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, NULL, NULL, NULL };
         vkUpdateDescriptorSets(V.dev, (uint32_t)nw, wr, 0, NULL);
     }
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 0, 1, &p->set0[V.cur], 1, &doff);
@@ -1157,9 +1158,9 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
         VKC(vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &p->cpipe));
         if (!p->cpipe) return;
     }
-    rhi_texture *tx[16][8]; memset(tx, 0, sizeof(tx));
+    rhi_texture *tx[MAX_SAMP][8]; memset(tx, 0, sizeof(tx));
     for (int i = 0; i < p->ns; i++) {
-        int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= 16) continue;
+        int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP) continue;
         for (int k = 0; k < n && k < 8; k++) {
             int unit = p->sunit[b][k]; rhi_texture *t = (unit >= 0 && unit < MAX_BIND_UNITS) ? V.bound[unit] : NULL;
             if (!t) t = dummy_for(p->s[i].type);
@@ -1183,9 +1184,9 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
     if (p->ns || p->nimg || p->as_b1) {
         VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.fr[V.cur].dpool, 1, &p->dsl1 };
         if (vkAllocateDescriptorSets(V.dev, &ai, &s1) != VK_SUCCESS) { fprintf(stderr, "RHI-VK: pool de descriptores agotado\n"); return; }
-        VkDescriptorImageInfo ii[80]; VkWriteDescriptorSet wr[24]; int ni = 0, nw = 0;
-        for (int i = 0; i < p->ns && nw < 16; i++) {
-            int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= 16 || ni + n > 64) continue;
+        VkDescriptorImageInfo ii[144]; VkWriteDescriptorSet wr[MAX_SAMP + 10]; int ni = 0, nw = 0;
+        for (int i = 0; i < p->ns && nw < MAX_SAMP; i++) {
+            int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP || ni + n > 128) continue;
             int f0 = ni;
             for (int k = 0; k < n; k++) { rhi_texture *t = k < 8 ? tx[b][k] : tx[b][7]; if (!t) t = dummy_for(p->s[i].type); ii[ni++] = (VkDescriptorImageInfo){ t->smp, t->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; }
             wr[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, s1, (uint32_t)b, 0, (uint32_t)n, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii[f0], NULL, NULL };
