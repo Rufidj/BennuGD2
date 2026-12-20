@@ -337,6 +337,13 @@ int  rhi_vk_init_host(void *instance, void *physical, void *device, void *queue,
 void rhi_vk_host_resize(int w, int h);
 int  rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h);   /* la imagen de la pantalla del 3D; 0 = ok */
 int  rhi_vk_is_host(void);
+/* Acceso nativo, para bibliotecas que graban sus propias ordenes de Vulkan (reescaladores de terceros). Punteros = objetos de Vulkan. */
+typedef struct { void *instance, *physical, *device, *queue; uint32_t queue_family; void *get_instance_proc_addr, *get_device_proc_addr;
+                 int upscaler_exts; /* 1 = el dispositivo se creo con las extensiones que piden los reescaladores (DLSS) */ } rhi_vk_native_info;
+int   rhi_vk_native(rhi_vk_native_info *out);                     /* 0 = ok */
+int   rhi_vk_texture_native(rhi_texture *t, uint64_t *image, uint64_t *view, uint32_t *vk_format, uint32_t *w, uint32_t *h);
+void *rhi_vk_external_begin(rhi_texture **read, int nread, rhi_texture **write, int nwrite);   /* VkCommandBuffer fuera de pasadas */
+void  rhi_vk_external_end(void);
 
 #ifdef __cplusplus
 }

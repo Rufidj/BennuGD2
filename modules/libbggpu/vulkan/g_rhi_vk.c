@@ -1340,6 +1340,32 @@ static int create_display_surface(uint32_t width, uint32_t height) {
     V.ps5_w = width; V.ps5_h = height; return 0;
 }
 #endif
+/* Reescaladores de terceros que el motor 3D carga aparte (DLSS de NVIDIA): piden estas extensiones del dispositivo y la
+   direccion de buffers. Solo se activan si estan todas; el resto del backend no las usa. G3D_VK_NOUPSCALER=1 las deja fuera. */
+static int g_upx_exts;
+static VkPhysicalDeviceVulkan12Features upx_f12;
+static int upscaler_device_ext(const char **dext, int n, void **next, int rt_on) {
+    static const char *want[] = { "VK_NVX_binary_import", "VK_NVX_image_view_handle", "VK_KHR_push_descriptor", "VK_KHR_buffer_device_address" };
+    g_upx_exts = 0;
+    if (getenv("G3D_VK_NOUPSCALER")) return n;
+    uint32_t ne = 0; vkEnumerateDeviceExtensionProperties(V.pd, NULL, &ne, NULL);
+    VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof(*ep)); vkEnumerateDeviceExtensionProperties(V.pd, NULL, &ne, ep);
+    int found = 0;
+    for (int w = 0; w < 4; w++) for (uint32_t i = 0; i < ne; i++) if (!strcmp(ep[i].extensionName, want[w])) { found++; break; }
+    free(ep);
+    if (found != 4) return n;
+    if (!rt_on) {   /* con trazado de rayos ya va pedida en su VkPhysicalDeviceVulkan12Features */
+        VkPhysicalDeviceVulkan12Features q12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+        VkPhysicalDeviceFeatures2 q = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &q12 };
+        vkGetPhysicalDeviceFeatures2(V.pd, &q);
+        if (!q12.bufferDeviceAddress) return n;
+        memset(&upx_f12, 0, sizeof(upx_f12)); upx_f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        upx_f12.bufferDeviceAddress = VK_TRUE; upx_f12.pNext = *next; *next = &upx_f12;
+    }
+    for (int w = 0; w < 4; w++) dext[n++] = want[w];
+    g_upx_exts = 1;
+    return n;
+}
 /* Hay cargador de Vulkan en el equipo? (PC: lo abre SDL; la ventana con SDL_WINDOW_VULKAN lo necesita) */
 int rhi_vk_available(void) {
 #ifdef G3D_VK_PS5
@@ -1408,8 +1434,8 @@ int rhi_vk_init(void *sdl_window) {
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES }; f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13 };
     f2.features.fillModeNonSolid = pf.fillModeNonSolid; f2.features.tessellationShader = pf.tessellationShader; f2.features.samplerAnisotropy = VK_FALSE; f2.features.textureCompressionBC = pf.textureCompressionBC;
-    const char *dext[8] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; int ndext = 1;
-    { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); f13.pNext = nx; }   /* trazado de rayos (g_rhi_vk_rt.c), si lo hay */
+    const char *dext[16] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; int ndext = 1;
+    { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); ndext = upscaler_device_ext(dext, ndext, &nx, RT.on); f13.pNext = nx; }   /* trazado de rayos (g_rhi_vk_rt.c) y reescaladores, si los hay */
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qi, 0, NULL, (uint32_t)ndext, dext, NULL };
     if (vkCreateDevice(V.pd, &di, NULL, &V.dev) != VK_SUCCESS) { V.dev = VK_NULL_HANDLE; return init_fail("vkCreateDevice fallo"); }
     volkLoadDevice(V.dev);
@@ -1475,7 +1501,7 @@ int rhi_vk_host_device_request(void *instance, void *physical, void *get_instanc
     H.f2.features.fillModeNonSolid = q2.features.fillModeNonSolid; H.f2.features.tessellationShader = q2.features.tessellationShader;
     H.f2.features.textureCompressionBC = q2.features.textureCompressionBC;
     int n = 0; for (uint32_t i = 0; i < di->enabledExtensionCount; i++) H.ext[n++] = di->ppEnabledExtensionNames[i];   /* las del anfitrion (swapchain) */
-    { void *nx = H.f13.pNext; n = rt_device_ext(H.ext, n, &nx); H.f13.pNext = nx; }   /* trazado de rayos, si lo hay */
+    { void *nx = H.f13.pNext; n = rt_device_ext(H.ext, n, &nx); n = upscaler_device_ext(H.ext, n, &nx, RT.on); H.f13.pNext = nx; }   /* trazado de rayos y reescaladores, si los hay */
     di->pNext = &H.f2; di->enabledExtensionCount = (uint32_t)n; di->ppEnabledExtensionNames = H.ext;
     H.ok = 1;
     return 0;
@@ -1517,6 +1543,42 @@ int rhi_vk_host_screen(uint64_t *image, uint64_t *view, int *w, int *h) {
     return 0;
 }
 int rhi_vk_is_host(void) { return V.ready && V.host; }
+
+/* ============================ Acceso nativo para bibliotecas externas ============================
+   Para codigo que graba sus propias ordenes de Vulkan (p. ej. un reescalador de terceros): los objetos del dispositivo, los de
+   una textura y un command buffer fuera de pasadas con las texturas ya en la disposicion que esas bibliotecas esperan. */
+int rhi_vk_native(rhi_vk_native_info *o) {
+    if (!V.ready || !o) return -1;
+    memset(o, 0, sizeof(*o));
+    o->instance = V.inst; o->physical = V.pd; o->device = V.dev; o->queue = V.q; o->queue_family = V.qfam;
+    o->get_instance_proc_addr = (void *)vkGetInstanceProcAddr; o->get_device_proc_addr = (void *)vkGetDeviceProcAddr;
+    o->upscaler_exts = g_upx_exts;
+    return 0;
+}
+int rhi_vk_texture_native(rhi_texture *t, uint64_t *image, uint64_t *view, uint32_t *vk_format, uint32_t *w, uint32_t *h) {
+    if (!V.ready || !t) return -1;
+    if (image) *image = (uint64_t)t->img; if (view) *view = (uint64_t)t->view; if (vk_format) *vk_format = (uint32_t)t->vkfmt;
+    if (w) *w = t->w; if (h) *h = t->h;
+    return 0;
+}
+/* Cierra la pasada abierta y deja `read` en SHADER_READ_ONLY_OPTIMAL y `write` en GENERAL (imagen de almacenamiento);
+   devuelve el VkCommandBuffer del fotograma. Despues, rhi_vk_external_end. */
+void *rhi_vk_external_begin(rhi_texture **read, int nread, rhi_texture **write, int nwrite) {
+    if (!V.ready) return NULL;
+    VkCommandBuffer cb = rec_begin();
+    for (int i = 0; i < nread; i++) if (read[i]) tex_transition_cb(cb, read[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    for (int i = 0; i < nwrite; i++) if (write[i]) tex_transition_cb(cb, write[i], VK_IMAGE_LAYOUT_GENERAL);
+    { VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL); }
+    return (void *)cb;
+}
+/* Lo grabado fuera queda visible para lo siguiente, y el estado enlazado se vuelve a grabar entero */
+void rhi_vk_external_end(void) {
+    if (!V.ready) return;
+    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+    vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    V.lst.ok = 0; pq_mark("externo");
+}
 
 void rhi_vk_screen_size(int *w, int *h) { *w = (int)V.scw; *h = (int)V.sch; }
 /* Lee pixeles de una textura RGBA8/BGRA8 (NULL = la pantalla del fotograma en curso) a dst en RGBA8, filas de arriba abajo.

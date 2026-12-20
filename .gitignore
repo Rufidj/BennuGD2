@@ -37,3 +37,4 @@ vendor/android/
 __pycache__/
 /CMakeFiles/
 *.log
+vendor/dlss_sdk/
