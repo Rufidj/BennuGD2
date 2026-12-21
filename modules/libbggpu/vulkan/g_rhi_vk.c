@@ -1675,6 +1675,11 @@ void rhi_vk_debug_clear_test(rhi_texture *t, uint32_t layer) {   /* escribe (1,2
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &br);
     one_end(cb);
 }
+/* G3D_VK_FPS: cada 2 s, lo que costo cada fotograma en la CPU y en la GPU (tambien con el dispositivo del anfitrion) */
+static void vk_fps_stats(void) {
+    static int fps_on = -1; if (fps_on < 0) fps_on = getenv("G3D_VK_FPS") != NULL;
+    if (fps_on) { static Uint32 t0; static int n; Uint32 t = SDL_GetTicks(); n++; if (t - t0 >= 2000) { fprintf(stderr, "VK-FPS %.1f | por fotograma: draws=%d espera_fence=%.1fms pipelines=%.1fms nuevas=%d do_draw=%.1fms adquirir=%.1fms enviar+presentar=%.1fms buffers_nuevos=%d act_gpu=%d rehechos=%d | GPU=%.2fms pasadas=%d barreras=%d\n", n * 1000.0 / (t - t0), dbg_draws / n, dbg_ms_wait / n, dbg_ms_pipe / n, dbg_pipes_new, dbg_ms_draw / n, dbg_ms_acq / n, dbg_ms_sub / n, dbg_alloc_n / n, dbg_upd_dev / n, dbg_respec / n, dbg_gpu_n ? dbg_ms_gpu / dbg_gpu_n : 0.0, dbg_passes / n, dbg_barriers / n); dbg_alloc_n = dbg_upd_dev = dbg_respec = 0; dbg_ms_gpu = 0; dbg_gpu_n = dbg_passes = dbg_barriers = 0; pq_print = 1; dbg_draws = 0; dbg_ms_wait = dbg_ms_pipe = dbg_ms_draw = dbg_ms_acq = dbg_ms_sub = 0; t0 = t; n = 0; } }
+}
 void rhi_vk_present(void) {
     open_cb(); end_pass();
     {   /* prueba de color (G3D_COLOR_TEST=1, o en PS5 /data/g3d_color_test): franjas rojo/verde/azul/blanco/gris 50% cada 90 fotogramas, sustituyen a la imagen */
@@ -1698,6 +1703,7 @@ void rhi_vk_present(void) {
         VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, NULL, NULL, 1, &V.fr[V.cur].cb, 0, NULL };
         VKC(vkQueueSubmit(V.q, 1, &si, V.fr[V.cur].fence));
         V.fr[V.cur].open = 0; V.frame_no++; V.cur = (int)(V.frame_no % FRAMES);
+        vk_fps_stats();
         return;
     }
     static int shot_every = -1; if (shot_every < 0) { const char *e = getenv("G3D_VK_SHOT_EVERY"); shot_every = e ? atoi(e) : 1; if (shot_every < 1) shot_every = 1; }
@@ -1726,8 +1732,7 @@ void rhi_vk_present(void) {
     { VkResult pr = vkQueuePresentKHR(V.q, &pi); if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) V.sc_dirty = 1; }
     dbg_ms_sub += dbg_now() - ts_;
     V.fr[V.cur].open = 0; V.frame_no++; V.cur = (int)(V.frame_no % FRAMES);
-    static int fps_on = -1; if (fps_on < 0) fps_on = getenv("G3D_VK_FPS") != NULL;
-    if (fps_on) { static Uint32 t0; static int n; Uint32 t = SDL_GetTicks(); n++; if (t - t0 >= 2000) { fprintf(stderr, "VK-FPS %.1f | por fotograma: draws=%d espera_fence=%.1fms pipelines=%.1fms nuevas=%d do_draw=%.1fms adquirir=%.1fms enviar+presentar=%.1fms buffers_nuevos=%d act_gpu=%d rehechos=%d | GPU=%.2fms pasadas=%d barreras=%d\n", n * 1000.0 / (t - t0), dbg_draws / n, dbg_ms_wait / n, dbg_ms_pipe / n, dbg_pipes_new, dbg_ms_draw / n, dbg_ms_acq / n, dbg_ms_sub / n, dbg_alloc_n / n, dbg_upd_dev / n, dbg_respec / n, dbg_gpu_n ? dbg_ms_gpu / dbg_gpu_n : 0.0, dbg_passes / n, dbg_barriers / n); dbg_alloc_n = dbg_upd_dev = dbg_respec = 0; dbg_ms_gpu = 0; dbg_gpu_n = dbg_passes = dbg_barriers = 0; pq_print = 1; dbg_draws = 0; dbg_ms_wait = dbg_ms_pipe = dbg_ms_draw = dbg_ms_acq = dbg_ms_sub = 0; t0 = t; n = 0; } }
+    vk_fps_stats();
 }
 void rhi_vk_shutdown(void) { if (!V.ready) return; vkDeviceWaitIdle(V.dev); run_deferred(1); V.ready = 0; }
 
