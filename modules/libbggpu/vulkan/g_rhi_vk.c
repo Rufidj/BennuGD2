@@ -453,6 +453,9 @@ static void vk_geometry_unbind(void) {}
 /* ============================ Texturas ============================ */
 #define SMP_CACHE 256
 static struct { VkSamplerCreateInfo ci; VkSampler s; } smp_cache[SMP_CACHE]; static int n_smp_cache;
+/* Filtrado anisotropo (x16 si la GPU lo admite; G3D_ANISO=n lo cambia, 0 lo quita): sin el, una textura vista
+   de canto (el asfalto, el suelo) se emborrona a pocos metros y la franja nitida "avanza" con la camara. */
+static float g_aniso = 0.0f;
 static VkSampler make_sampler(const rhi_sampler_desc *s, uint32_t levels) {
     VkSamplerCreateInfo si; memset(&si, 0, sizeof(si)); si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     si.magFilter = s->mag_filter == RHI_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
@@ -463,6 +466,7 @@ static VkSampler make_sampler(const rhi_sampler_desc *s, uint32_t levels) {
     si.addressModeU = am[0]; si.addressModeV = am[1]; si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     si.maxLod = s->mip_mode == RHI_MIP_LINEAR ? (float)levels : 0.25f;
+    if (g_aniso > 1.0f && s->mip_mode == RHI_MIP_LINEAR && s->min_filter == RHI_FILTER_LINEAR && levels > 1) { si.anisotropyEnable = VK_TRUE; si.maxAnisotropy = g_aniso; }
     /* compartidos: hay pocas combinaciones distintas, y crear uno por textura superaba maxSamplerAllocationCount (4000) en un
        juego grande; en PS5 eso rompia el controlador (cuelgue al cambiar de escena) */
     for (int i = 0; i < n_smp_cache; i++) if (!memcmp(&smp_cache[i].ci, &si, sizeof(si))) return smp_cache[i].s;
@@ -530,6 +534,10 @@ static void vk_texture_upload_level(rhi_texture *t, uint32_t level, uint32_t w, 
 static void vk_texture_generate_mips(rhi_texture *t) {
     VkCommandBuffer cb = rec_begin();
     tex_transition_cb(cb, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    {   /* el borrado a cero de la creacion o las copias previas deben acabar antes de que el blit escriba los niveles */
+        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    }
     int32_t mw = (int32_t)t->w, mh = (int32_t)t->h;
     for (uint32_t l = 1; l < t->levels; l++) {
         VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
@@ -1228,6 +1236,10 @@ static rhi_texture *vk_capture(rhi_texture *prev, rhi_format fmt, int x, int y, 
     VkImageLayout sl = src->layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : src->layout;
     (void)sl; (void)old; (void)simg;
     tex_transition_cb(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); tex_transition_cb(cb, prev, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    {   /* el borrado a cero de una captura recien creada tiene que acabar antes del blit (ya esta en DST: no hubo barrera) */
+        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    }
     int32_t sy = t->is_screen ? (int32_t)t->h - y - h : y; if (sy < 0) sy = 0;
     /* la pantalla guarda las filas de arriba a abajo: se vuelcan para que la copia quede con la orientacion de GL */
     VkImageBlit bl = { { src->aspect, 0, 0, 1 }, { { x, sy, 0 }, { x + w, sy + h, 1 } }, { prev->aspect, 0, 0, 1 }, { { 0, t->is_screen ? h : 0, 0 }, { w, t->is_screen ? 0 : h, 1 } } };
@@ -1433,11 +1445,16 @@ int rhi_vk_init(void *sdl_window) {
     float prio = 1.0f; VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, V.qfam, 1, &prio };
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES }; f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13 };
-    f2.features.fillModeNonSolid = pf.fillModeNonSolid; f2.features.tessellationShader = pf.tessellationShader; f2.features.samplerAnisotropy = VK_FALSE; f2.features.textureCompressionBC = pf.textureCompressionBC;
+    f2.features.fillModeNonSolid = pf.fillModeNonSolid; f2.features.tessellationShader = pf.tessellationShader; f2.features.samplerAnisotropy = pf.samplerAnisotropy; f2.features.textureCompressionBC = pf.textureCompressionBC;
     const char *dext[16] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; int ndext = 1;
     { void *nx = f13.pNext; ndext = rt_device_ext(dext, ndext, &nx); ndext = upscaler_device_ext(dext, ndext, &nx, RT.on); f13.pNext = nx; }   /* trazado de rayos (g_rhi_vk_rt.c) y reescaladores, si los hay */
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qi, 0, NULL, (uint32_t)ndext, dext, NULL };
     if (vkCreateDevice(V.pd, &di, NULL, &V.dev) != VK_SUCCESS) { V.dev = VK_NULL_HANDLE; return init_fail("vkCreateDevice fallo"); }
+    if (pf.samplerAnisotropy) {
+        const char *ea = getenv("G3D_ANISO"); float a = ea ? (float)atof(ea) : 16.0f;
+        if (a > V.props.limits.maxSamplerAnisotropy) a = V.props.limits.maxSamplerAnisotropy;
+        g_aniso = a;
+    }
     volkLoadDevice(V.dev);
     vkGetDeviceQueue(V.dev, V.qfam, 0, &V.q);
     return init_rest(0, 0);
