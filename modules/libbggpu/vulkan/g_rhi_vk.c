@@ -86,6 +86,16 @@ static void vk_ps5_crash_install(void) {
 #define FRAMES 2
 #define MAX_SAMP 32   /* samplers (bindings del set 1) por programa: el PBR con rayos, clusters y relieve pasa de 16 */
 #define UBO_RING (8u << 20)
+#define UBO_CH 8u     /* bloques de UBO_RING por fotograma: se encadenan al llenarse (envolver pisaba uniformes en vuelo -> VK_ERROR_DEVICE_LOST) */
+/* Descriptores del set 1 (texturas) por fotograma: una CADENA de pools. Cada pool lleva su propia cuenta y, al llenarse, se
+   pasa al siguiente (o se crea). Sin esto un fotograma con muchos draws agotaba el unico pool: en AMD (RADV, que hace cumplir los
+   limites por tipo) vkAllocateDescriptorSets fallaba, se descartaban los draws y la pantalla quedaba en NEGRO; NVIDIA deja pasarse
+   del pool y no fallaba nunca. La cuenta propia hace que los dos drivers se comporten igual. */
+#define DP_SETS  4096u
+#define DP_SAMP  16384u
+#define DP_IMG   512u
+#define DP_AS    4096u
+#define DP_MAX   32
 #define STAGE_RING (16u << 20)   /* buffer intermedio por fotograma para subir vertices y texturas (antes uno nuevo por subida) */
 #define MAX_PIPES 4096
 #define MAX_BIND_UNITS 32
@@ -129,7 +139,7 @@ struct rhi_program {
     uentry *u; int nu; sentry *s; int ns; int block; uint8_t *blk; int dirty;
     int16_t *nh; uint32_t nhmask;   /* tabla hash de nombres: >= 0 uniforme, <= -2 sampler -(i+2), -1 vacio */
     int sunit[MAX_SAMP][8];                                         /* unidad de textura por sampler [binding][indice] */
-    VkDescriptorSetLayout dsl0, dsl1; VkPipelineLayout pl; VkDescriptorSet set0[FRAMES];
+    VkDescriptorSetLayout dsl0, dsl1; VkPipelineLayout pl; VkDescriptorSet set0[FRAMES][UBO_CH];
     uint32_t in_mask;   /* ubicaciones de entrada del shader de vertices (se leen del SPIR-V) */
     struct { char name[32]; int loc; } attr[16]; int nattr;   /* nombre -> ubicacion de esas entradas (OpName del SPIR-V) */
     struct { int binding, unit; char type[24]; } img[8]; int nimg;   /* imagenes de almacenamiento: binding del set 1 <- unidad de imagen GL */
@@ -153,7 +163,7 @@ static struct {
     VkSwapchainKHR sc; int sc_dirty; int vsync; VkFormat scfmt; uint32_t scn, scw, sch; VkImage scimg[8]; VkImageView scview[8]; VkSemaphore scdone[8];
     VkImageLayout sclayout[8]; uint32_t scidx;
     VkCommandPool pool; VkCommandPool pool1;
-    struct { VkCommandBuffer cb; VkFence fence; VkSemaphore avail; VkDescriptorPool dpool; VkBuffer ubo; VkDeviceMemory umem; uint8_t *umap; uint32_t uhead; int open; int avail_used;
+    struct vk_frame { VkCommandBuffer cb; VkFence fence; VkSemaphore avail; VkDescriptorPool dpool[DP_MAX]; int ndp, cdp; uint32_t dp_sets, dp_samp, dp_img, dp_as; VkBuffer ubo[UBO_CH]; VkDeviceMemory umem[UBO_CH]; uint8_t *umap[UBO_CH]; int nuc, cuc; uint32_t uhead; int open; int avail_used;
              VkBuffer sbuf; VkDeviceMemory smem; uint8_t *smap; VkDeviceSize shead; } fr[FRAMES];
     int cur; uint64_t frame_no;
     VkDescriptorPool lpool;
@@ -310,11 +320,79 @@ static void pq_open(void) {
     vkCmdResetQueryPool(cmd(), pq_pool, (uint32_t)(PQ * f), PQ); pq_n[f] = 0; pq_mark("inicio");
 }
 static void gpu_ts_close(void) { if (dbg_qp_on > 0 && dbg_qp_w[V.cur] == 1) { vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, dbg_qp, (uint32_t)(2 * V.cur + 1)); dbg_qp_w[V.cur] = 2; } }
+static int dp_ntypes = 2;   /* 3 con trazado de rayos (lo fija init_rest: RT se declara mas abajo) */
+static VkDescriptorPool dp_create(void) {
+    VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, DP_SAMP }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, DP_IMG }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, DP_AS } };
+    VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, DP_SETS, (uint32_t)dp_ntypes, ps };
+    VkDescriptorPool dp = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(V.dev, &pi, NULL, &dp) != VK_SUCCESS) return VK_NULL_HANDLE;
+    return dp;
+}
+/* Un set del pool del fotograma en curso que tenga sitio para nsamp texturas, nimg imagenes y nas estructuras de RT */
+static int dp_alloc(VkDescriptorSetLayout l, uint32_t nsamp, uint32_t nimg, uint32_t nas, VkDescriptorSet *out) {
+    struct vk_frame *F = &V.fr[V.cur];
+    for (int tries = 0; tries < DP_MAX + 1; tries++) {
+        int fits = F->dp_sets + 1 <= DP_SETS && F->dp_samp + nsamp <= DP_SAMP && F->dp_img + nimg <= DP_IMG && F->dp_as + nas <= DP_AS;
+        if (fits && F->cdp < F->ndp) {
+            VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, F->dpool[F->cdp], 1, &l };
+            VkResult r = vkAllocateDescriptorSets(V.dev, &ai, out);
+            if (r == VK_SUCCESS) { F->dp_sets++; F->dp_samp += nsamp; F->dp_img += nimg; F->dp_as += nas; return 1; }
+            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) { fprintf(stderr, "RHI-VK: vkAllocateDescriptorSets -> %d\n", (int)r); return 0; }
+        }
+        /* lleno: al siguiente pool de la cadena, creandolo si hace falta */
+        F->cdp++; F->dp_sets = F->dp_samp = F->dp_img = F->dp_as = 0;
+        if (F->cdp >= F->ndp) {
+            if (F->ndp >= DP_MAX) { F->cdp = F->ndp; break; }
+            VkDescriptorPool dp = dp_create();
+            if (!dp) break;
+            F->dpool[F->ndp++] = dp;
+            if (getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: fotograma %d usa %d pools de descriptores\n", V.cur, F->ndp);
+        }
+    }
+    static int warned = 0;
+    if (!warned++) fprintf(stderr, "RHI-VK: pool de descriptores agotado (%d pools)\n", F->ndp);
+    return 0;
+}
+/* set 0 (el bloque de uniformes) del programa p para el bloque c del anillo del fotograma f: se crea al primer uso */
+static VkDescriptorSet prog_set0(rhi_program *p, int f, int c) {
+    if (p->set0[f][c]) return p->set0[f][c];
+    VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.lpool, 1, &p->dsl0 };
+    if (vkAllocateDescriptorSets(V.dev, &ai, &p->set0[f][c]) != VK_SUCCESS) { fprintf(stderr, "RHI-VK: sin sets de uniformes\n"); p->set0[f][c] = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
+    VkDescriptorBufferInfo bi = { V.fr[f].ubo[c], 0, p->block > 0 ? (VkDeviceSize)p->block : 16 };
+    VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, p->set0[f][c], 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, NULL, &bi, NULL };
+    vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
+    return p->set0[f][c];
+}
+/* copia un bloque de uniformes al anillo del fotograma; si no cabe, pasa al siguiente bloque (lo crea si hace falta).
+   Devuelve el desplazamiento dentro del bloque actual (V.fr[V.cur].cuc). */
+static uint32_t ubo_push(const void *src, uint32_t sz, uint32_t al) {
+    struct vk_frame *F = &V.fr[V.cur];
+    uint32_t head = (F->uhead + al - 1) / al * al;
+    if (head + sz > UBO_RING) {
+        if ((unsigned)F->cuc + 1 < UBO_CH) {
+            if (F->cuc + 1 >= F->nuc) {
+                mk_buffer(UBO_RING, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &F->ubo[F->nuc], &F->umem[F->nuc], (void **)&F->umap[F->nuc]);
+                F->nuc++;
+                if (getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: bloque de uniformes %d creado\n", F->nuc);
+            }
+            F->cuc++;
+        } else {
+            static int warned = 0; if (!warned++) fprintf(stderr, "RHI-VK: anillo de uniformes agotado (%u MB)\n", (UBO_RING >> 20) * UBO_CH);
+            F->cuc = 0;
+        }
+        head = 0;
+    }
+    memcpy(F->umap[F->cuc] + head, src, sz); F->uhead = head + sz;
+    return head;
+}
 static void open_cb(void) {
     if (V.fr[V.cur].open) return;
     { double t0 = dbg_now(); VKC(vkWaitForFences(V.dev, 1, &V.fr[V.cur].fence, VK_TRUE, UINT64_MAX)); dbg_ms_wait += dbg_now() - t0; } VKC(vkResetFences(V.dev, 1, &V.fr[V.cur].fence));
     run_deferred(0);
-    VKC(vkResetDescriptorPool(V.dev, V.fr[V.cur].dpool, 0)); V.fr[V.cur].uhead = 0; V.fr[V.cur].shead = 0;
+    for (int i = 0; i < V.fr[V.cur].ndp; i++) VKC(vkResetDescriptorPool(V.dev, V.fr[V.cur].dpool[i], 0));
+    V.fr[V.cur].cdp = 0; V.fr[V.cur].dp_sets = V.fr[V.cur].dp_samp = V.fr[V.cur].dp_img = V.fr[V.cur].dp_as = 0;
+    if (V.fr[V.cur].cuc > 0 && getenv("G3D_VK_POOLLOG")) fprintf(stderr, "RHI-VK: el fotograma uso %d bloques de uniformes\n", V.fr[V.cur].cuc + 1);
+    V.fr[V.cur].uhead = 0; V.fr[V.cur].cuc = 0; V.fr[V.cur].shead = 0;
     VKC(vkResetCommandBuffer(V.fr[V.cur].cb, 0));
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }; VKC(vkBeginCommandBuffer(V.fr[V.cur].cb, &bi));
     V.fr[V.cur].open = 1; V.pass_open = 0; V.pend_clear = 0;
@@ -895,14 +973,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
     VkDescriptorSetLayout ls[3] = { p->dsl0, p->dsl1, RT.dsl2 };   /* set 2: tabla de instancias y texturas de los reflejos (solo con TLAS) */
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, p->as_b1 && RT.dsl2 ? 3 : 2, ls };
     VKC(vkCreatePipelineLayout(V.dev, &pli, NULL, &p->pl));
-    VkDescriptorSetLayout sl[FRAMES] = { p->dsl0, p->dsl0 };
-    VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.lpool, FRAMES, sl };
-    VKC(vkAllocateDescriptorSets(V.dev, &ai, p->set0));
-    for (int f = 0; f < FRAMES; f++) {
-        VkDescriptorBufferInfo bi = { V.fr[f].ubo, 0, p->block > 0 ? (VkDeviceSize)p->block : 16 };
-        VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, p->set0[f], 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, NULL, &bi, NULL };
-        vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
-    }
+    for (int f = 0; f < FRAMES; f++) prog_set0(p, f, 0);
     p->dirty = 1; return p;
 }
 static void vk_program_destroy(rhi_program *p) {
@@ -919,7 +990,7 @@ static void vk_program_destroy(rhi_program *p) {
     if (p->cpipe) vkDestroyPipeline(V.dev, p->cpipe, NULL);
     for (int i = 0; i < 5; i++) if (p->has[i]) vkDestroyShaderModule(V.dev, p->mod[i], NULL);
     /* sus sets y layouts vuelven al dispositivo: un programa que se rehace cada fotograma agotaba la reserva (OUT_OF_POOL_MEMORY) */
-    if (p->set0[0]) vkFreeDescriptorSets(V.dev, V.lpool, FRAMES, p->set0);
+    for (int f = 0; f < FRAMES; f++) for (unsigned c = 0; c < UBO_CH; c++) if (p->set0[f][c]) vkFreeDescriptorSets(V.dev, V.lpool, 1, &p->set0[f][c]);
     if (p->pl) vkDestroyPipelineLayout(V.dev, p->pl, NULL);
     if (p->dsl0) vkDestroyDescriptorSetLayout(V.dev, p->dsl0, NULL);
     if (p->dsl1) vkDestroyDescriptorSetLayout(V.dev, p->dsl1, NULL);
@@ -1106,9 +1177,7 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     /* 3. descriptores */
     uint32_t doff = 0; { /* bloque de uniformes al anillo (siempre: es barato y evita rastrear cambios entre programas) */
         uint32_t sz = (uint32_t)(p->block > 0 ? p->block : 16), al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (al < 16) al = 16;
-        uint32_t head = (V.fr[V.cur].uhead + al - 1) / al * al;
-        if (head + sz > UBO_RING) { fprintf(stderr, "RHI-VK: anillo de uniformes agotado\n"); head = 0; }
-        memcpy(V.fr[V.cur].umap + head, p->blk, sz); V.fr[V.cur].uhead = head + sz; doff = head;
+        doff = ubo_push(p->blk, sz, al);
     }
     VkDescriptorSet s1 = VK_NULL_HANDLE;
     /* mismas texturas y mismo programa que el draw anterior: el mismo set (ya enlazado) */
@@ -1117,8 +1186,8 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
     int same_s1 = (p->ns || p->as_b1) && V.lst.s1 && V.lst.s1p == p && V.lst.s1n == nsig && !memcmp(V.lst.s1t, sig, (size_t)nsig * sizeof(sig[0]));
     if (same_s1) s1 = V.lst.s1;
     else if (p->ns || p->as_b1) {
-        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.fr[V.cur].dpool, 1, &p->dsl1 };
-        if (vkAllocateDescriptorSets(V.dev, &ai, &s1) != VK_SUCCESS) { fprintf(stderr, "RHI-VK: pool de descriptores agotado\n"); return; }
+        uint32_t nsamp = 0; for (int i = 0; i < p->ns; i++) nsamp += p->s[i].count ? (uint32_t)p->s[i].count : 1u;
+        if (!dp_alloc(p->dsl1, nsamp, 0, p->as_b1 ? 1u : 0u, &s1)) return;
         VkDescriptorImageInfo ii[128]; VkWriteDescriptorSet wr[MAX_SAMP + 2]; int ni = 0, nw = 0;
         for (int i = 0; i < p->ns && nw < MAX_SAMP; i++) {
             int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP || ni + n > 128) continue;
@@ -1134,7 +1203,8 @@ static void do_draw_(rhi_geometry *g, rhi_topology topo, int indexed, uint32_t f
         if (p->as_b1 && tl && nw < MAX_SAMP + 2) wr[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &wa, s1, (uint32_t)(p->as_b1 - 1), 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, NULL, NULL, NULL };
         vkUpdateDescriptorSets(V.dev, (uint32_t)nw, wr, 0, NULL);
     }
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 0, 1, &p->set0[V.cur], 1, &doff);
+    { VkDescriptorSet s0 = prog_set0(p, V.cur, V.fr[V.cur].cuc); if (!s0) return;
+      vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 0, 1, &s0, 1, &doff); }
     if (s1 && !(same_s1 && V.lst.pl == p->pl)) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 1, 1, &s1, 0, NULL);
     if (p->as_b1 && RT.dsl2) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pl, 2, 1, &RT.set2[V.cur], 0, NULL);
     V.lst.pl = p->pl;
@@ -1184,14 +1254,12 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
     }
     uint32_t doff; {
         uint32_t sz = (uint32_t)(p->block > 0 ? p->block : 16), al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (al < 16) al = 16;
-        uint32_t head = (V.fr[V.cur].uhead + al - 1) / al * al;
-        if (head + sz > UBO_RING) { fprintf(stderr, "RHI-VK: anillo de uniformes agotado\n"); head = 0; }
-        memcpy(V.fr[V.cur].umap + head, p->blk, sz); V.fr[V.cur].uhead = head + sz; doff = head;
+        doff = ubo_push(p->blk, sz, al);
     }
     VkDescriptorSet s1 = VK_NULL_HANDLE;
     if (p->ns || p->nimg || p->as_b1) {
-        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, V.fr[V.cur].dpool, 1, &p->dsl1 };
-        if (vkAllocateDescriptorSets(V.dev, &ai, &s1) != VK_SUCCESS) { fprintf(stderr, "RHI-VK: pool de descriptores agotado\n"); return; }
+        uint32_t nsamp = 0; for (int i = 0; i < p->ns; i++) nsamp += p->s[i].count ? (uint32_t)p->s[i].count : 1u;
+        if (!dp_alloc(p->dsl1, nsamp, (uint32_t)p->nimg, p->as_b1 ? 1u : 0u, &s1)) return;
         VkDescriptorImageInfo ii[144]; VkWriteDescriptorSet wr[MAX_SAMP + 10]; int ni = 0, nw = 0;
         for (int i = 0; i < p->ns && nw < MAX_SAMP; i++) {
             int b = p->s[i].binding, n = p->s[i].count ? p->s[i].count : 1; if (b >= MAX_SAMP || ni + n > 128) continue;
@@ -1209,7 +1277,8 @@ static void vk_dispatch(rhi_program *p, int x, int y, int z) {
         vkUpdateDescriptorSets(V.dev, (uint32_t)nw, wr, 0, NULL);
     }
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->cpipe);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 0, 1, &p->set0[V.cur], 1, &doff);
+    { VkDescriptorSet s0 = prog_set0(p, V.cur, V.fr[V.cur].cuc); if (!s0) return;
+      vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 0, 1, &s0, 1, &doff); }
     if (s1) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 1, 1, &s1, 0, NULL);
     if (p->as_b1 && RT.dsl2) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pl, 2, 1, &RT.set2[V.cur], 0, NULL);
     vkCmdDispatch(cb, (uint32_t)x, (uint32_t)y, (uint32_t)z); pq_mark("compute");
@@ -1472,9 +1541,8 @@ static int init_rest(uint32_t host_w, uint32_t host_h) {
         VkCommandBufferAllocateInfo ca = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, V.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 }; VKC(vkAllocateCommandBuffers(V.dev, &ca, &V.fr[f].cb));
         VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, VK_FENCE_CREATE_SIGNALED_BIT }; VKC(vkCreateFence(V.dev, &fi, NULL, &V.fr[f].fence));
         VkSemaphoreCreateInfo sm = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; VKC(vkCreateSemaphore(V.dev, &sm, NULL, &V.fr[f].avail));
-        VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512 }, { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 4096 } };
-        VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 4096, RT.on ? 3 : 2, ps }; VKC(vkCreateDescriptorPool(V.dev, &pi, NULL, &V.fr[f].dpool));
-        mk_buffer(UBO_RING, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &V.fr[f].ubo, &V.fr[f].umem, (void **)&V.fr[f].umap);
+        dp_ntypes = RT.on ? 3 : 2; V.fr[f].dpool[0] = dp_create(); V.fr[f].ndp = V.fr[f].dpool[0] ? 1 : 0; V.fr[f].cdp = 0;
+        mk_buffer(UBO_RING, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &V.fr[f].ubo[0], &V.fr[f].umem[0], (void **)&V.fr[f].umap[0]); V.fr[f].nuc = 1; V.fr[f].cuc = 0;
         mk_buffer(STAGE_RING, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &V.fr[f].sbuf, &V.fr[f].smem, (void **)&V.fr[f].smap);
     }
     V.pipes = calloc(MAX_PIPES, sizeof(*V.pipes));
