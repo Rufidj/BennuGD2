@@ -78,11 +78,9 @@ if(EXISTS "${ROOT}/vendor/opus/wasm/lib/libopus.a")
 endif()
 
 # ---- libmod_3d + Jolt ----
-file(READ ${M}/libmod_3d/CMakeLists.txt T)
-string(REGEX MATCH "set\\(SOURCES_LIBMOD_3D[^)]*\\)" T "${T}")
-string(REGEX MATCHALL "[A-Za-z0-9_]+\\.c" NAMES "${T}")
+include(${M}/libmod_3d/libmod_3d_sources.cmake)                            # la misma lista que PC (BGD2 y BGD3)
 set(SRC3D ${M}/libmod_3d/libmod_3d_jolt.cpp ${CMAKE_CURRENT_SOURCE_DIR}/gl_web.c)
-foreach(f ${NAMES})
+foreach(f ${SOURCES_LIBMOD_3D})
     list(APPEND SRC3D ${M}/libmod_3d/${f})
 endforeach()
 set_source_files_properties(${M}/libmod_3d/libmod_3d_shader.c ${M}/libmod_3d/libmod_3d_fsr.c
