@@ -256,6 +256,19 @@ static void parseElement(int64_t joy, const char *szGameButton, const char *szJo
  * Given a controller mapping string, update our mapping object
  */
 
+/* Navegador: SDL no trae traduccion para los mandos de la Gamepad API, pero el navegador ya los entrega con la
+   distribucion estandar del W3C (0 A, 1 B, 2 X, 3 Y, 4-5 bumpers, 6-7 gatillos, 8 back, 9 start, 10-11 sticks,
+   12-15 cruceta, 16 guia; ejes 0-3 los dos sticks). Sin esto ningun JOY_BUTTON_* respondia. */
+static const char *joy_mapping_for(SDL_Joystick *js) {
+    const char *m = SDL_GameControllerMappingForGUID(SDL_JoystickGetGUID(js));
+#ifdef __EMSCRIPTEN__
+    if (!m) m = "00000000000000000000000000000000,Gamepad (W3C),a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,"
+                "lefttrigger:b6,righttrigger:b7,back:b8,start:b9,leftstick:b10,rightstick:b11,dpup:b12,dpdown:b13,"
+                "dpleft:b14,dpright:b15,guide:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,";
+#endif
+    return m;
+}
+
 static void ParseMapping(int64_t joy, const char *pchString)
 {
     char szGameButton[20];
@@ -997,7 +1010,7 @@ void joy_init() {
         _joystickList[i].joystick = SDL_JoystickOpen( i );
         if ( _joystickList[ i ].joystick ) {
             _joystickList[i].instanceID = SDL_JoystickInstanceID( _joystickList[i].joystick );
-            ParseMapping(i, SDL_GameControllerMappingForGUID(SDL_JoystickGetGUID(_joystickList[i].joystick)));
+            ParseMapping(i, joy_mapping_for(_joystickList[i].joystick));
         } else {
             printf( "[JOY] Failed to open joystick '%i'", ( int ) i );
         }
@@ -1067,7 +1080,7 @@ void process_joy_events() {
                     _joystickList[j].joystick = SDL_JoystickOpen(device_index);
                     if (_joystickList[j].joystick) {
                         _joystickList[j].instanceID = SDL_JoystickInstanceID(_joystickList[j].joystick); // instanceID;
-                        ParseMapping(j, SDL_GameControllerMappingForGUID(SDL_JoystickGetGUID(_joystickList[j].joystick)));
+                        ParseMapping(j, joy_mapping_for(_joystickList[j].joystick));
                     }
                     break;
                 }

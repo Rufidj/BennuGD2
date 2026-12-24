@@ -26,6 +26,14 @@ ws.onmessage = e => {
 };
 const cdp = (method, params = {}) => new Promise(r => { pend.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
 await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('Page.enable');
+// PAD="espera:boton:duracion,..." (boton = indice de la Gamepad API estandar: 0 A, 1 B, 9 Start, 12-15 cruceta; "eN:valor" = eje N)
+// simula un mando: navigator.getGamepads devuelve uno estandar cuyo estado se cambia desde aqui
+if (process.env.PAD) await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
+  (function(){ var b = []; for (var i = 0; i < 17; i++) b.push({ pressed: false, touched: false, value: 0 });
+    var pad = { id: 'Xbox 360 Controller (XInput STANDARD GAMEPAD)', index: 0, connected: true, mapping: 'standard', timestamp: 0, axes: [0,0,0,0], buttons: b };
+    window.__pad = pad; navigator.getGamepads = function(){ return [pad, null, null, null]; };
+    window.__padSet = function(k, v){ if (k[0] === 'e') pad.axes[+k.slice(1)] = v; else { pad.buttons[+k].pressed = v > 0.5; pad.buttons[+k].value = v; } pad.timestamp = performance.now(); };
+    [1500, 10000].forEach(function(t){ setTimeout(function(){ var e = new Event('gamepadconnected'); e.gamepad = pad; window.dispatchEvent(e); }, t); }); })();` });
 await cdp('Page.navigate', { url });
 // TECLAS="espera:Tecla:duracion,..." (segundos), p.ej. "12:Enter:0.1,20:ArrowUp:6" ; FOTOS="seg,seg" capturas intermedias
 const t0 = Date.now(), hasta = s => dormir(Math.max(0, s * 1000 - (Date.now() - t0)));
@@ -35,6 +43,11 @@ for (const k of (process.env.TECLAS || '').split(',').filter(Boolean)) {
   const [en, code, dur] = k.split(':');
   const ev = type => cdp('Input.dispatchKeyEvent', { type, code, key: code.startsWith('Key') ? code[3].toLowerCase() : code === 'Space' ? ' ' : code.replace(/Left$/, m => code === 'ShiftLeft' ? '' : m), windowsVirtualKeyCode: COD[code] });
   pasos.push([+en, () => ev('rawKeyDown')], [+en + +dur, () => ev('keyUp')]);
+}
+for (const k of (process.env.PAD || '').split(',').filter(Boolean)) {
+  const [en, bt, dur] = k.split(':'); const v = bt[0] === 'e' ? +(k.split(':')[3] || 1) : 1;
+  const set = x => cdp('Runtime.evaluate', { expression: `window.__padSet && window.__padSet('${bt}', ${x})` });
+  pasos.push([+en, () => set(v)], [+en + +dur, () => set(0)]);
 }
 let nf = 0;
 for (const f of (process.env.FOTOS || '').split(',').filter(Boolean))
