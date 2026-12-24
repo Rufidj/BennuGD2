@@ -55,7 +55,12 @@ async function cargar(){
   }
   async function uno(){
     while (i < ficheros.length) {
-      var f = ficheros[i++], datos = await recibir(await bajar(base + f[0].split('/').map(encodeURIComponent).join('/')));
+      var f = ficheros[i++], url = base + f[0].split('/').map(encodeURIComponent).join('/'), datos;
+      if (f[2]) {   /* fichero partido en f[2] trozos (GitHub no admite ficheros de mas de 100 MB): url.parte0, .parte1... */
+        var partes = []; for (var k = 0; k < f[2]; k++) partes.push(await recibir(await bajar(url + '.parte' + k)));
+        datos = new Uint8Array(partes.reduce(function(t, x){ return t + x.length; }, 0));
+        partes.reduce(function(p, x){ datos.set(x, p); return p + x.length; }, 0);
+      } else datos = await recibir(await bajar(url));
       carpetas('/game/' + f[0]); FS.writeFile('/game/' + f[0], datos, { canOwn: true });
     }
   }
