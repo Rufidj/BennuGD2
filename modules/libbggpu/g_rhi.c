@@ -159,7 +159,12 @@ void rhi_set_scissor(int on, int x, int y, int w, int h) {
 }
 
 void rhi_get_viewport(int v[4]) { memcpy(v, g_vp, sizeof g_vp); }
+#ifdef __EMSCRIPTEN__
+/* WebGL: leer el estado (getParameter) es lentisimo; se reescribe el que el RHI cree tener, que deja GL igual de sincronizado */
+void rhi_state_sync(void) { B->set_state(&g_state, NULL); g_state_valid = 1; B->read_viewport(g_vp); }
+#else
 void rhi_state_sync(void) { rhi_state s = g_state; B->read_state(&s); g_state = s; g_state_valid = 1; B->read_viewport(g_vp); }
+#endif
 
 void rhi_set_blend_custom(rhi_blend_factor sr, rhi_blend_factor dr, rhi_blend_factor sa, rhi_blend_factor da, rhi_blend_op orgb, rhi_blend_op oa) {
     rhi_state p = g_state; p.blend = 0xFF;

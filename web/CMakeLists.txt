@@ -114,6 +114,10 @@ target_link_options(bgdi PRIVATE ${PORTS} -Wl,--wrap=glShaderSource -Wl,--wrap=g
     --shell-file ${CMAKE_CURRENT_SOURCE_DIR}/shell.html)
 set_target_properties(bgdi PROPERTIES SUFFIX ".html" LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shell.html)
 
+option(BGD_NOMBRES "nombres de funcion en el .wasm (perfiles)" OFF)
+if(BGD_NOMBRES)
+    target_link_options(bgdi PRIVATE --profiling-funcs)
+endif()
 option(BGD_GLDEBUG "avisar de framebuffers incompletos" OFF)
 if(BGD_GLDEBUG)
     target_compile_definitions(mod_3d PRIVATE BGD_GLDEBUG)

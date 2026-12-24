@@ -39,6 +39,27 @@ for (const k of (process.env.TECLAS || '').split(',').filter(Boolean)) {
 let nf = 0;
 for (const f of (process.env.FOTOS || '').split(',').filter(Boolean))
   pasos.push([+f, async () => writeFileSync(png.replace('.png', `_${nf++}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'))]);
+// PERF="inicio:duracion" (segundos): perfil de CPU, imprime las funciones con mas tiempo propio
+if (process.env.PERF) {
+  const [pi, pd] = process.env.PERF.split(':').map(Number);
+  pasos.push([pi, () => cdp('Profiler.enable').then(() => cdp('Profiler.setSamplingInterval', { interval: 200 })).then(() => cdp('Profiler.start'))]);
+  pasos.push([pi + pd, async () => {
+    const { profile } = await cdp('Profiler.stop');
+    const self = new Map(), byId = new Map(profile.nodes.map(n => [n.id, n]));
+    const dt = profile.timeDeltas; let tot = 0;
+    profile.samples.forEach((sid, i) => { const n = byId.get(sid).callFrame.functionName || '(anon)'; const d = dt[i] || 0; tot += d; self.set(n, (self.get(n) || 0) + d); });
+    const top = [...self].sort((a, b) => b[1] - a[1]).slice(0, +(process.env.PERFN || 40));
+    if (process.env.PERFQUIEN) {   // PERFQUIEN=funcion: quien la llama (tiempo propio de la funcion por llamante)
+      const padre = new Map(); profile.nodes.forEach(n => (n.children || []).forEach(c => padre.set(c, n)));
+      const cnt = new Map(); profile.samples.forEach((sid, i) => { let n = byId.get(sid); if (n.callFrame.functionName !== process.env.PERFQUIEN) return;
+        const cad = []; for (let p = padre.get(n.id); p && cad.length < 4; p = padre.get(p.id)) if (!/^_?emscripten_gl|^gl[A-Z]|wasm-to-js/.test(p.callFrame.functionName)) cad.push(p.callFrame.functionName);
+        const k = cad.join(' < '); cnt.set(k, (cnt.get(k) || 0) + (dt[i] || 0)); });
+      for (const [k, t] of [...cnt].sort((a, b) => b[1] - a[1]).slice(0, 15)) lineas.push('QUIEN ' + (t / 1000).toFixed(0).padStart(5) + ' ms  ' + k);
+    }
+    lineas.push('PERF total ' + (tot / 1000).toFixed(0) + ' ms');
+    for (const [n, t] of top) lineas.push('PERF ' + (100 * t / tot).toFixed(1).padStart(5) + '%  ' + n);
+  }]);
+}
 for (const [en, hacer] of pasos.sort((a, b) => a[0] - b[0])) { await hasta(en); await hacer(); }
 await hasta(+secs);
 const fps = await cdp('Runtime.evaluate', { expression: 'new Promise(r=>{let n=0,t0=performance.now();(function f(){n++;performance.now()-t0<2000?requestAnimationFrame(f):r(n/2)})()})', awaitPromise: true, returnByValue: true });

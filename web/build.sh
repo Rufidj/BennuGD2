@@ -13,6 +13,6 @@ done
 [ -L "$B/gen/modules/libmod_video" ] && rm "$B/gen/modules/libmod_video"
 "$ROOT/web/gen_video_stub.sh" "$ROOT" "$B/gen/modules/libmod_video"
 (cd "$B/gen/core" && bash make-fakedl.sh >/dev/null)
-emcmake cmake -S "$ROOT/web" -B "$B" -DCMAKE_BUILD_TYPE=Release -DBGD_GLDEBUG=${BGD_GLDEBUG:-OFF} >/dev/null
+emcmake cmake -S "$ROOT/web" -B "$B" -DCMAKE_BUILD_TYPE=Release -DBGD_GLDEBUG=${BGD_GLDEBUG:-OFF} -DBGD_NOMBRES=${BGD_NOMBRES:-OFF} >/dev/null
 cmake --build "$B" -j"$(nproc)" "$@"
 echo "### $B/bin/bgdi.html"
