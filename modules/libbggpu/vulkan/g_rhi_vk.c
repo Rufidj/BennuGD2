@@ -66,9 +66,15 @@ static void vk_ps5_crash(int sig, siginfo_t *si, void *uc_) {
     }
     fflush(stderr); signal(sig, SIG_DFL); raise(sig);
 }
+/* Only in the PS5 build (G3D_VK_PS5), and only for signals nobody handles yet: a handler the program installed wins. */
 static void vk_ps5_crash_install(void) {
     struct sigaction sa; memset(&sa, 0, sizeof(sa)); sa.sa_sigaction = vk_ps5_crash; sa.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
+    const int sigs[] = { SIGSEGV, SIGBUS, SIGILL };
+    for (int i = 0; i < 3; i++) {
+        struct sigaction old;
+        if (sigaction(sigs[i], NULL, &old) == 0 && !(old.sa_flags & SA_SIGINFO) && old.sa_handler == SIG_DFL)
+            sigaction(sigs[i], &sa, NULL);
+    }
 }
 #else
 /* PC: Vulkan se carga en ejecucion (volk, con el vkGetInstanceProcAddr del cargador que abre SDL): si el equipo no tiene
@@ -908,7 +914,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
 #endif
         if (!code) {
             if (getenv("G3D_DUMP_SHADERS")) { fprintf(stderr, "RHI-VK: %s is missing (dump mode: empty program)\n", path); p->none = 1; p->blk = calloc(1, 16); return p; }
-            snprintf(err, errn, "RHI-VK: falta %s (compilar con tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
+            snprintf(err, errn, "RHI-VK: missing %s (build it with tools/rhi_vk/glsl2spv.py)", path); free(p); return NULL; }
         VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, n, (const uint32_t *)code };
         if (i == 0) {   /* entradas de vertice: OpDecorate Location + OpVariable con clase Input */
             const uint32_t *w = (const uint32_t *)code; size_t nw = n / 4; uint32_t loc_of[4096]; memset(loc_of, 0xff, sizeof(loc_of));
@@ -966,7 +972,7 @@ static rhi_program *vk_program_create(const rhi_program_desc *d, char *err, size
         sb[ns].binding = (uint32_t)p->img[i].binding; sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++;
     }
-    if (p->as_b1 && !rhi_vk_rt_supported()) { snprintf(err, errn, "RHI-VK: el programa usa trazado de rayos y no esta disponible"); return NULL; }
+    if (p->as_b1 && !rhi_vk_rt_supported()) { snprintf(err, errn, "RHI-VK: the program uses ray tracing, which is not available"); return NULL; }
     if (p->as_b1) { sb[ns].binding = (uint32_t)(p->as_b1 - 1); sb[ns].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR; sb[ns].descriptorCount = 1; sb[ns].stageFlags = VK_SHADER_STAGE_ALL; sb[ns].pImmutableSamplers = NULL; ns++; }
     VkDescriptorSetLayoutCreateInfo l1 = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, (uint32_t)ns, sb };
     VKC(vkCreateDescriptorSetLayout(V.dev, &l1, NULL, &p->dsl1));
