@@ -79,12 +79,12 @@ endif()
 
 # ---- libmod_3d + Jolt ----
 include(${M}/libmod_3d/libmod_3d_sources.cmake)                            # la misma lista que PC (BGD2 y BGD3)
-set(SRC3D ${M}/libmod_3d/libmod_3d_jolt.cpp ${CMAKE_CURRENT_SOURCE_DIR}/gl_web.c)
+set(SRC3D ${M}/libmod_3d/src/libmod_3d_jolt.cpp ${CMAKE_CURRENT_SOURCE_DIR}/gl_web.c)
 foreach(f ${SOURCES_LIBMOD_3D})
     list(APPEND SRC3D ${M}/libmod_3d/${f})
 endforeach()
-set_source_files_properties(${M}/libmod_3d/libmod_3d_shader.c ${M}/libmod_3d/libmod_3d_fsr.c
-    ${M}/libmod_3d/libmod_3d_smaa.c ${M}/libmod_3d/third_party/ufbx.c PROPERTIES LANGUAGE CXX)
+set_source_files_properties(${M}/libmod_3d/src/libmod_3d_shader.c ${M}/libmod_3d/src/libmod_3d_fsr.c
+    ${M}/libmod_3d/src/libmod_3d_smaa.c ${M}/libmod_3d/third_party/ufbx.c PROPERTIES LANGUAGE CXX)
 foreach(o TARGET_UNIT_TESTS TARGET_HELLO_WORLD TARGET_PERFORMANCE_TEST TARGET_SAMPLES TARGET_VIEWER JPH_USE_VK JPH_USE_DX12 INTERPROCEDURAL_OPTIMIZATION)
     set(${o} OFF CACHE BOOL "" FORCE)
 endforeach()
