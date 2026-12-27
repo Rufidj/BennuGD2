@@ -4,3 +4,7 @@
 [submodule "vendor/theoraplay"]
 	path = vendor/theoraplay
 	url = https://github.com/SplinterGU/theoraplay
+[submodule "modules/libmod_3d"]
+	path = modules/libmod_3d
+	url = https://github.com/Rufidj/libmod_3d.git
+	branch = vulkan
