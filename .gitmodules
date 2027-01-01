@@ -7,4 +7,4 @@
 [submodule "modules/libmod_3d"]
 	path = modules/libmod_3d
 	url = https://github.com/Rufidj/libmod_3d.git
-	branch = vulkan
+	branch = main
